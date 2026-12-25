@@ -3,8 +3,13 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import * as canvas from './canvas'
 import { setNotes } from './deck'
 import * as files from './files'
-import { start } from './present'
+import { refresh, start } from './present'
+import { editDiagram } from './diagram'
+import * as themes from './themes'
+import { openMathEditor } from './math'
+import * as reorder from './reorder'
 import * as ribbon from './ribbon'
+import { newDeckSource, onSettings, settings } from './settings'
 import { store } from './store'
 import * as thumbs from './thumbs'
 
@@ -17,15 +22,18 @@ function refreshSlide() {
   const slide = store.deck.slides[store.current]
   if (document.activeElement !== notes) notes.value = slide.notes.join('\n\n')
   $('pos').textContent = `スライド ${store.current + 1} / ${store.deck.slides.length}`
+  thumbs.hooks.checked()
   ribbon.render()
 }
 
 function hint() {
   const s = canvas.state.session
   $('hint').textContent = !s
-    ? canvas.state.selected
-      ? 'ドラッグで移動、ダブルクリックで文字を編集'
-      : 'クリックで文字を編集、余白をダブルクリックでテキストを追加'
+    ? canvas.state.count > 1
+      ? 'ドラッグでまとめて移動。「整列」でそろえられます'
+      : canvas.state.selected
+      ? 'ドラッグで移動、ダブルクリックで編集、Shift+クリックで複数選択'
+      : 'クリックで文字や数式を編集、⠿ で並べ替え、✥ で自由に移動、余白をダブルクリックでテキストを追加'
     : s.raw && s.kind !== 'code'
       ? 'この部分は Markdown のまま編集します'
       : s.kind === 'cell'
@@ -35,21 +43,33 @@ function hint() {
           : ''
 }
 
+canvas.imageEditor.open = () => void editDiagram()
+thumbs.hooks.checked = () => {
+  const text = thumbs.warning()
+  $('warning').textContent = text && `⚠ ${text}`
+}
+canvas.mathEditor.open = (target) => void openMathEditor(target)
+
 store.onRender = () => {
+  reorder.hide()
   canvas.render()
   thumbs.render()
   refreshSlide()
+  refresh()
   files.updateTitle()
   files.keepDraft()
+  files.scheduleAutosave()
 }
 store.onSelect = () => {
   if (canvas.state.session) canvas.finish()
   if (canvas.state.selected) canvas.selectObject(null)
+  reorder.hide()
   canvas.render()
   thumbs.select(true)
   refreshSlide()
 }
 canvas.hooks.changed = () => {
+  if (canvas.busy()) reorder.hide()
   ribbon.render()
   hint()
 }
@@ -70,6 +90,7 @@ const ctrlKeys: Record<string, (e: KeyboardEvent) => unknown> = {
   o: () => files.open(),
   n: () => files.newDeck(),
   m: () => ribbon.newSlide(),
+  e: () => openMathEditor(canvas.newMath()),
 }
 const editKeys: Record<string, () => unknown> = {
   b: () => canvas.format('bold'),
@@ -90,7 +111,7 @@ addEventListener('keydown', (e) => {
     e.preventDefault()
     void f()
   }
-  if (e.key === 'F5') return run(() => start(e.shiftKey ? store.current : 0))
+  if (e.key === 'F5') return run(() => start(e.shiftKey ? store.current : 0, e.altKey || undefined))
   if (ctrl && !e.altKey && ctrlKeys[key]) return run(() => ctrlKeys[key](e))
   if ((e.target as Element).closest('.cm-editor, input, textarea, select')) return
   if (ctrl && key === 'z') return run(e.shiftKey ? ribbon.redo : ribbon.undo)
@@ -99,6 +120,7 @@ addEventListener('keydown', (e) => {
     if (ctrl && editKeys[key]) run(editKeys[key])
     return
   }
+  if (ctrl && key === 'a') return run(canvas.selectAll)
   if (!canvas.state.selected) {
     if (ctrl && key === 'd') run(thumbs.duplicateSlide)
     else if (e.key === 'PageDown') run(() => store.select(store.current + 1))
@@ -157,7 +179,22 @@ document.querySelectorAll<HTMLElement>('.split').forEach((bar) => {
   })
 })
 
-store.init($('code'), files.NEW_DECK)
+function applySettings() {
+  $('code').hidden = !settings.showCode
+  document.querySelector<HTMLElement>('.split[data-for="code"]')!.hidden = !settings.showCode
+  $('notes-bar').hidden = !settings.showNotes
+  $('code').style.setProperty('--code-size', `${settings.codeSize}px`)
+}
+applySettings()
+onSettings(() => {
+  applySettings()
+  store.view.requestMeasure()
+  reorder.hide()
+  files.scheduleAutosave()
+  ribbon.render()
+})
+
+store.init($('code'), newDeckSource())
 files.updateTitle()
 hint()
-void files.startup()
+void themes.load().then(files.startup)

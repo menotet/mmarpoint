@@ -12,7 +12,7 @@
         <nav id="thumbs" tabindex="0" aria-label="スライド一覧"></nav>
         <div class="split" data-for="thumbs"></div>
         <section id="stage">
-          <div id="viewport">
+          <div id="viewport" tabindex="-1">
             <div id="board">
               <div id="canvas" class="marpit"></div>
               <div id="overlay"></div>
@@ -23,9 +23,10 @@
         <div class="split" data-for="code"></div>
         <aside id="code" aria-label="Markdown コード"></aside>
       </main>
-      <footer id="status"><span id="pos"></span><span id="hint"></span><span id="file"></span></footer>
+      <footer id="status"><span id="pos"></span><span id="warning" role="status"></span><span id="hint"></span></footer>
     </div>
     <div id="present" hidden></div>
+    <div id="presenter" hidden></div>
     <div id="print" class="marpit"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

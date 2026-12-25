@@ -1,11 +1,57 @@
 // Slide list: selection, drag reordering, and slide-level operations.
 import { withSlides } from './deck'
 import * as canvas from './canvas'
+import { overflowOf, type Overflow } from './overflow'
 import { store } from './store'
 import { h } from './ui'
 
 const list = document.getElementById('thumbs')!
 let cache: string[] = []
+
+// ---- Content that does not fit ----
+const found = new WeakMap<Element, Overflow | null>()
+const pending = new Set<HTMLElement>()
+let shownCss = ''
+let timer = 0
+/** Called when the result for the current slide may have changed. */
+export const hooks = { checked: () => {} }
+
+function check(el: HTMLElement) {
+  pending.add(el)
+  clearTimeout(timer)
+  timer = window.setTimeout(measure, 120)
+}
+const checkAll = () => list.querySelectorAll<HTMLElement>('.thumb').forEach(check)
+const SIDES = { top: '上', right: '右', bottom: '下', left: '左' }
+const describe = (o: Overflow) => `内容がスライドの${SIDES[o.side]}に ${o.by}px はみ出しています`
+
+/** In small portions, so large decks stay responsive. */
+function measure() {
+  const until = performance.now() + 8
+  for (const el of pending) {
+    pending.delete(el)
+    if (!el.isConnected) continue
+    const over = overflowOf(el.lastElementChild!, store.deck.width)
+    found.set(el, over)
+    el.classList.toggle('overflow', !!over)
+    el.title = over ? describe(over) : ''
+    if (performance.now() > until) break
+  }
+  if (pending.size) timer = window.setTimeout(measure, 0)
+  hooks.checked()
+}
+/** Warning for the current slide, or an empty string. */
+export function warning(): string {
+  const el = list.querySelectorAll('.thumb')[store.current]
+  const over = el && found.get(el)
+  return over ? describe(over) : ''
+}
+// Pictures and fonts change the layout when they arrive.
+list.addEventListener('load', (e) => {
+  const el = (e.target as Element).closest<HTMLElement>('.thumb')
+  if (el) check(el)
+}, true)
+document.fonts.addEventListener('loadingdone', checkAll)
 
 export function render() {
   const { slides, width, height } = store.deck
@@ -15,9 +61,16 @@ export function render() {
     const el = items[i] ?? list.appendChild(h('div', { className: 'thumb' }, h('b', {}, String(i + 1)), h('div', { className: 'marpit' })))
     const view = el.lastElementChild as HTMLElement
     view.style.aspectRatio = `${width} / ${height}`
-    if (!items[i] || cache[i] !== s.html) view.innerHTML = s.html
+    if (!items[i] || cache[i] !== s.html) {
+      view.innerHTML = s.html
+      check(el)
+    }
   })
   cache = slides.map((s) => s.html)
+  if (shownCss !== store.deck.css) {
+    shownCss = store.deck.css
+    checkAll()
+  }
   select()
 }
 

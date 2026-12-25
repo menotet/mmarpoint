@@ -36,6 +36,8 @@ function walk(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return escapeText(node.nodeValue ?? '').replace(/\n/g, ' ')
   if (!(node instanceof Element)) return ''
   const tag = node.tagName
+  const tex = node.getAttribute('data-mm-tex')
+  if (tex !== null) return `$${tex}$`
   if (tag === 'BR') return '\n'
   if (tag === 'IMG') return node.hasAttribute('data-marp-twemoji') ? (node.getAttribute('alt') ?? '') : `![](${node.getAttribute('src')})`
   if (tag === 'CODE') return codeSpan(node.textContent ?? '')
@@ -150,7 +152,7 @@ export function toggleMark(root: HTMLElement, match: (e: Element) => boolean, ma
   const end = document.createElement('i')
   const wasOn = !!outer
   const body = range.extractContents()
-  body.querySelectorAll('*').forEach((e) => match(e) && unwrap(e))
+  body.querySelectorAll('*').forEach((e) => !e.closest('[data-mm-tex]') && match(e) && unwrap(e))
   let content: Node[] = [...body.childNodes]
   if (make && !(wasOn && !make().className)) {
     const w = make()
@@ -176,6 +178,6 @@ export function toggleMark(root: HTMLElement, match: (e: Element) => boolean, ma
   start.remove()
   end.remove()
   root.querySelectorAll('*').forEach((e) => {
-    if (e.tagName !== 'BR' && e.tagName !== 'IMG' && !e.textContent && !e.querySelector('img,br')) e.remove()
+    if (e.tagName !== 'BR' && e.tagName !== 'IMG' && !e.textContent && !e.closest('[data-mm-tex]') && !e.querySelector('img,br,[data-mm-tex]')) e.remove()
   })
 }

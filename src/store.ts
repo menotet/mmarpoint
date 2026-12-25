@@ -1,16 +1,22 @@
 // The CodeMirror document is the single source of truth; everything else is derived.
 import { basicSetup } from 'codemirror'
+import { diff as textDiff } from '@codemirror/merge'
 import { markdown } from '@codemirror/lang-markdown'
 import { yamlFrontmatter } from '@codemirror/lang-yaml'
 import { indentWithTab, isolateHistory, redo, undo } from '@codemirror/commands'
-import { Annotation, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction, type ChangeDesc } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction, type ChangeDesc } from '@codemirror/state'
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { DeckRenderer, diff, replaceSlide, slideSource, type Deck } from './deck'
+import { DeckRenderer, diff, replaceSlide, slideSource, type Change, type Deck } from './deck'
+
+import { onSettings, settings } from './settings'
 
 export const renderer = new DeckRenderer()
 /** Marks changes made by the active canvas text edit, which tracks its own range. */
 const ownEdit = Annotation.define<boolean>()
+
+const wrapping = new Compartment()
+const wrap = () => (settings.wrapCode ? EditorView.lineWrapping : [])
 
 type Marks = { slide: [number, number]; active: [number, number] | null }
 const setMarks = StateEffect.define<Marks>()
@@ -62,6 +68,7 @@ class Store {
     this.view = new EditorView({ parent, state: this.createState(text) })
     this.savedText = text
     this.fresh()
+    onSettings(() => this.view.dispatch({ effects: wrapping.reconfigure(wrap()) }))
   }
 
   private createState(text: string) {
@@ -71,7 +78,7 @@ class Store {
         basicSetup,
         yamlFrontmatter({ content: markdown() }),
         keymap.of([indentWithTab]),
-        EditorView.lineWrapping,
+        wrapping.of(wrap()),
         marksField,
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
@@ -128,6 +135,12 @@ class Store {
     return deck
   }
 
+  /** Render again although the text is the same, e.g. with another theme. */
+  rerender() {
+    this.dirty = true
+    this.fresh()
+  }
+
   private followCursor() {
     if (this.dirty) return // fresh() will follow once offsets are valid
     const pos = this.view.state.selection.main.head
@@ -171,6 +184,48 @@ class Store {
       annotations,
       effects: opts.reveal === false ? [] : EditorView.scrollIntoView(Math.min(change.from, next.length), { y: 'nearest', yMargin: 40 }),
     })
+  }
+
+  /**
+   * Bring in text from another program as small separate changes, so the caret,
+   * an open edit and the shown slide stay where they are. Returns where it changed.
+   */
+  applyExternal(next: string, undoable: boolean, before: (changes: Change[]) => void): number | null {
+    const deck = this.fresh()
+    const changes = textDiff(this.text, next).map((c) => ({ from: c.fromA, to: c.toA, insert: next.slice(c.fromB, c.toB) }))
+    if (!changes.length) return null
+    before(changes)
+    const tr = this.view.state.update({
+      changes,
+      // Undo is for this window's own edits.
+      annotations: undoable ? isolateHistory.of('full') : Transaction.addToHistory.of(false),
+    })
+    // Follow the shown slide to where most of its text went: its start alone is
+    // ambiguous when a slide is added right above it.
+    const { from, to } = deck.slides[this.current]
+    this.view.dispatch(tr)
+    const ends = renderer.render(this.text).slides.map((s) => s.to)
+    const votes = ends.map(() => 0)
+    for (let p = from; p < to; p++) {
+      if (!deck.text[p].trim() || tr.changes.touchesRange(p, p + 1) === 'cover') continue
+      const at = tr.changes.mapPos(p, 1)
+      const i = ends.findIndex((end) => at < end)
+      if (i >= 0) votes[i]++
+    }
+    const most = Math.max(...votes)
+    this.current = most ? votes.indexOf(most) : Math.max(0, this.slideAt(tr.changes.mapPos(from, 1)))
+    this.dirty = true
+    this.fresh()
+    const [first] = changes
+    // Text added after a slide starts with the separator; what matters comes after it.
+    const lead = /^\s*(?:---[ \t]*\n\s*)?/.exec(first.insert)![0].length
+    return tr.changes.mapPos(first.from, -1) + (lead < first.insert.length ? lead : 0)
+  }
+
+  /** Index of the slide at an offset of the current text. */
+  slideAt(pos: number): number {
+    const slides = renderer.render(this.text).slides
+    return slides.findLastIndex((_, i) => (i ? slides[i - 1].to : 0) <= pos)
   }
 
   editSlide(fn: (source: string) => string, i = this.current) {
