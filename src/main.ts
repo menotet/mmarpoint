@@ -1,0 +1,163 @@
+import { browser } from '@marp-team/marp-core/browser'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import * as canvas from './canvas'
+import { setNotes } from './deck'
+import * as files from './files'
+import { start } from './present'
+import * as ribbon from './ribbon'
+import { store } from './store'
+import * as thumbs from './thumbs'
+
+browser() // Marp's auto-scaling custom elements
+
+const notes = document.getElementById('notes') as HTMLTextAreaElement
+const $ = (id: string) => document.getElementById(id)!
+
+function refreshSlide() {
+  const slide = store.deck.slides[store.current]
+  if (document.activeElement !== notes) notes.value = slide.notes.join('\n\n')
+  $('pos').textContent = `スライド ${store.current + 1} / ${store.deck.slides.length}`
+  ribbon.render()
+}
+
+function hint() {
+  const s = canvas.state.session
+  $('hint').textContent = !s
+    ? canvas.state.selected
+      ? 'ドラッグで移動、ダブルクリックで文字を編集'
+      : 'クリックで文字を編集、余白をダブルクリックでテキストを追加'
+    : s.raw && s.kind !== 'code'
+      ? 'この部分は Markdown のまま編集します'
+      : s.kind === 'cell'
+        ? 'Tab で次のセル、Enter で改行'
+        : s.kind === 'li'
+          ? 'Enter で次の項目、Tab で字下げ'
+          : ''
+}
+
+store.onRender = () => {
+  canvas.render()
+  thumbs.render()
+  refreshSlide()
+  files.updateTitle()
+  files.keepDraft()
+}
+store.onSelect = () => {
+  if (canvas.state.session) canvas.finish()
+  if (canvas.state.selected) canvas.selectObject(null)
+  canvas.render()
+  thumbs.select(true)
+  refreshSlide()
+}
+canvas.hooks.changed = () => {
+  ribbon.render()
+  hint()
+}
+
+notes.addEventListener('input', () => {
+  const current = store.fresh().slides[store.current].notes
+  store.editSlide((s) => setNotes(s, current, notes.value))
+})
+notes.addEventListener('blur', refreshSlide)
+
+// Clicking the code, the notes or the slide list ends a canvas edit.
+addEventListener('pointerdown', (e) => {
+  if ((e.target as Element).closest('#code, #notes, #thumbs, #status')) canvas.selectObject(null)
+}, true)
+
+const ctrlKeys: Record<string, (e: KeyboardEvent) => unknown> = {
+  s: (e) => files.save(e.shiftKey),
+  o: () => files.open(),
+  n: () => files.newDeck(),
+  m: () => ribbon.newSlide(),
+}
+const editKeys: Record<string, () => unknown> = {
+  b: () => canvas.format('bold'),
+  i: () => canvas.format('italic'),
+  u: () => canvas.format('underline'),
+  '0': () => canvas.blockType(''),
+  '1': () => canvas.blockType('# '),
+  '2': () => canvas.blockType('## '),
+  '3': () => canvas.blockType('### '),
+}
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+
+addEventListener('keydown', (e) => {
+  if (document.querySelector('dialog[open]')) return
+  const key = e.key.toLowerCase()
+  const ctrl = e.ctrlKey || e.metaKey
+  const run = (f: () => unknown) => {
+    e.preventDefault()
+    void f()
+  }
+  if (e.key === 'F5') return run(() => start(e.shiftKey ? store.current : 0))
+  if (ctrl && !e.altKey && ctrlKeys[key]) return run(() => ctrlKeys[key](e))
+  if ((e.target as Element).closest('.cm-editor, input, textarea, select')) return
+  if (ctrl && key === 'z') return run(e.shiftKey ? ribbon.redo : ribbon.undo)
+  if (ctrl && key === 'y') return run(ribbon.redo)
+  if (canvas.state.session) {
+    if (ctrl && editKeys[key]) run(editKeys[key])
+    return
+  }
+  if (!canvas.state.selected) {
+    if (ctrl && key === 'd') run(thumbs.duplicateSlide)
+    else if (e.key === 'PageDown') run(() => store.select(store.current + 1))
+    else if (e.key === 'PageUp') run(() => store.select(store.current - 1))
+    return
+  }
+  if (e.key === 'Delete' || e.key === 'Backspace') run(canvas.deleteObject)
+  else if (e.key === 'Escape') run(() => canvas.selectObject(null))
+  else if (ctrl && key === 'd') run(() => canvas.copyObject() && canvas.pasteObject())
+  else if (ARROWS[e.key]) {
+    const [x, y] = ARROWS[e.key]
+    const n = e.shiftKey ? 10 : 1
+    run(() => canvas.nudge(x * n, y * n, e.repeat))
+  }
+})
+
+// Object clipboard. A marker on the system clipboard tells our own copies apart from newer ones.
+const MARKER = 'mmarpoint-object'
+const inField = (t: EventTarget | null) => t instanceof Element && !!t.closest('.cm-editor, input, textarea')
+for (const type of ['copy', 'cut'] as const)
+  addEventListener(type, (e) => {
+    if (inField(e.target) || canvas.state.session || !canvas.copyObject()) return
+    e.preventDefault()
+    e.clipboardData!.setData('text/plain', MARKER)
+    if (type === 'cut') canvas.deleteObject()
+  })
+addEventListener('paste', (e) => {
+  const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'))
+  if (image) {
+    e.preventDefault()
+    void files.pasteImage(image)
+  } else if (!inField(e.target) && !canvas.state.session && e.clipboardData?.getData('text/plain') === MARKER) canvas.pasteObject()
+}, true)
+
+void getCurrentWebview().onDragDropEvent(async ({ payload }) => {
+  if (payload.type !== 'drop' || document.querySelector('dialog[open]')) return
+  const doc = payload.paths.find((p) => /\.(md|markdown)$/i.test(p))
+  if (doc) return files.open(doc)
+  for (const p of payload.paths) await files.insertImage(p)
+})
+
+// Resizable side panels.
+document.querySelectorAll<HTMLElement>('.split').forEach((bar) => {
+  const pane = $(bar.dataset.for!)
+  bar.addEventListener('pointerdown', (e) => {
+    bar.setPointerCapture(e.pointerId)
+    const x = e.clientX
+    const w = pane.offsetWidth
+    const dir = pane.id === 'thumbs' ? 1 : -1
+    const move = (ev: PointerEvent) => {
+      const max = innerWidth * 0.6
+      pane.style.width = `${Math.max(dir > 0 ? 110 : 0, Math.min(max, w + (ev.clientX - x) * dir))}px`
+    }
+    bar.addEventListener('pointermove', move)
+    bar.addEventListener('lostpointercapture', () => bar.removeEventListener('pointermove', move), { once: true })
+  })
+})
+
+store.init($('code'), files.NEW_DECK)
+files.updateTitle()
+hint()
+void files.startup()

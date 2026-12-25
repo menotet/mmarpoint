@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>mmarpoint</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="ribbon"></header>
+      <main id="work">
+        <nav id="thumbs" tabindex="0" aria-label="スライド一覧"></nav>
+        <div class="split" data-for="thumbs"></div>
+        <section id="stage">
+          <div id="viewport">
+            <div id="board">
+              <div id="canvas" class="marpit"></div>
+              <div id="overlay"></div>
+            </div>
+          </div>
+          <div id="notes-bar"><textarea id="notes" rows="3" placeholder="発表者ノートを入力" aria-label="発表者ノート"></textarea></div>
+        </section>
+        <div class="split" data-for="code"></div>
+        <aside id="code" aria-label="Markdown コード"></aside>
+      </main>
+      <footer id="status"><span id="pos"></span><span id="hint"></span><span id="file"></span></footer>
+    </div>
+    <div id="present" hidden></div>
+    <div id="print" class="marpit"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
