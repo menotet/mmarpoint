@@ -1,9 +1,12 @@
 // Ribbon: tabs of command groups. Rebuilt whenever the relevant state changes.
-import { getDirective, getGlobal, insertFlow, reorderObject, setDirective, setGlobal, type Style } from './deck'
+import { getDirective, getGlobal, insertFlow, setDirective, setGlobal, type Style } from './deck'
 import * as canvas from './canvas'
 import { openMathEditor } from './math'
 import * as files from './files'
 import * as thumbs from './thumbs'
+import * as themes from './themes'
+import { newDiagram, editDiagram } from './diagram'
+import type { Arrangement } from './arrange'
 import { start } from './present'
 import { DEFAULTS, setSettings, settings, type Settings } from './settings'
 import { store } from './store'
@@ -113,9 +116,20 @@ const SIZES = ['16', '20', '24', '28', '32', '40', '48', '60', '72', '96']
 const sizeMenu = (el: HTMLElement) =>
   openMenu(el, [menuItem('標準', () => canvas.textStyle('fs', '')), ...SIZES.map((s) => menuItem(`${s} px`, () => canvas.textStyle('fs', `${s}px`)))])
 
+const ARRANGE: [string, Arrangement][] = [
+  ['左揃え', 'left'], ['左右中央揃え', 'center'], ['右揃え', 'right'], ['上揃え', 'top'], ['上下中央揃え', 'middle'], ['下揃え', 'bottom'],
+  ['左右に等間隔', 'hspace'], ['上下に等間隔', 'vspace'],
+]
+const arrangeMenu = (el: HTMLElement) =>
+  openMenu(el, ARRANGE.map(([label, how]) => {
+    const item = menuItem(label, () => canvas.arrangeObjects(how)) as HTMLButtonElement
+    item.disabled = how.endsWith('space') && canvas.state.count < 3
+    if (item.disabled) item.title = '3 つ以上選ぶと使えます'
+    return item
+  }))
+
 // ---- Settings ----
 
-const THEMES: [string, string][] = [['default', 'Default'], ['gaia', 'Gaia'], ['uncover', 'Uncover']]
 const RATIOS: [string, string][] = [['16:9', '16:9'], ['4:3', '4:3']]
 
 function settingsPanel(): Node[] {
@@ -130,12 +144,12 @@ function settingsPanel(): Node[] {
     group('編集',
       check('吸着', 'snap', 'ドラッグ中に中央や端へそろえる(Alt を押している間は逆になる)'),
       check('並べ替えのつまみ', 'grips', '本文の項目の左に ⠿ を表示'),
-      check('自動保存', 'autosave', '保存先のあるファイルを、編集が止まると自動で上書き保存')),
+      check('自動保存', 'autosave', '保存先のあるファイルに、編集をすぐ書き込む(VS Code などとの同時編集に使う)')),
     group('新規作成の既定値',
-      h('label', {}, 'テーマ', select('新規作成のテーマ', settings.newTheme, THEMES, (v) => setSettings({ newTheme: v }))),
+      h('label', {}, 'テーマ', select('新規作成のテーマ', settings.newTheme, themes.options(), (v) => setSettings({ newTheme: v }))),
       h('label', {}, '比率', select('新規作成の比率', settings.newSize, RATIOS, (v) => setSettings({ newSize: v }))),
       check('ページ番号', 'newPaginate', '新しい資料にページ番号を付ける')),
-    group('リセット', btn('初期設定に戻す', 'すべての設定を初期値に戻す', () => setSettings(DEFAULTS))),
+    group('リセット', btn('初期設定に戻す', 'すべての設定を初期値に戻す', () => setSettings({ ...DEFAULTS, themes: settings.themes }))),
   ]
 }
 
@@ -156,6 +170,8 @@ function panels(): Record<string, () => Node[]> {
         big('↥', '開く', '開く (Ctrl+O)', () => void files.open()),
         big('↧', '保存', '上書き保存 (Ctrl+S)', () => void files.save()),
         big('⎘', '別名で保存', '名前を付けて保存 (Ctrl+Shift+S)', () => void files.save(true))),
+      group('連携',
+        big('⇄', 'VS Code で編集', 'このファイルを VS Code でも開き、両方の編集を同期する', () => void files.editInVscode())),
       group('書き出し',
         big('▤', 'PDF', 'PDF に書き出す', () => void files.exportPdf()),
         big('◇', 'HTML', '1 つの HTML ファイルに書き出す', () => void files.exportHtml())),
@@ -189,7 +205,8 @@ function panels(): Record<string, () => Node[]> {
       group('オブジェクト',
         big('T', 'テキスト', 'テキストボックス(スライドの余白をダブルクリックでも追加)', () => canvas.insertObject(centred(400, 60), '', true)),
         big('▧', '画像', '画像ファイルを挿入(貼り付け・ドロップも可)', () => void files.insertImage()),
-        big('◯', '図形', '図形を挿入', shapeMenu)),
+        big('◯', '図形', '図形を挿入', shapeMenu),
+        big('⧉', '作図', 'フローチャートなどを文字で書いて図にする (Mermaid)', () => void newDiagram())),
       group('本文',
         big('▦', '表', '3 × 3 の表を挿入', () => insertBlock(TABLE)),
         big('{ }', 'コード', 'コードブロックを挿入', () => insertBlock('```js\nconsole.log("Hello")\n```')),
@@ -201,7 +218,9 @@ function panels(): Record<string, () => Node[]> {
     ],
     デザイン: () => [
       group('全体',
-        h('label', {}, 'テーマ', select('テーマ', theme, THEMES, (v) => setHead('theme', v))),
+        h('label', {}, 'テーマ', select('テーマ', theme, themes.options().some(([n]) => n === theme) ? themes.options() : [...themes.options(), [theme, `${theme}(未登録)`]], (v) => setHead('theme', v))),
+        btn('テーマを追加', '自作の Marp テーマ(CSS ファイル)を登録して使う', () => void themes.add()),
+        btn('登録を外す', 'このテーマを一覧から外す(CSS ファイルは残る)', () => themes.remove(theme), !themes.isOwn(theme)),
         h('label', {}, '比率', select('スライドの比率', getGlobal(store.text, 'size') || '16:9', RATIOS, (v) => setHead('size', v === '16:9' ? '' : v))),
         h('label', {}, h('input', { type: 'checkbox', checked: getGlobal(store.text, 'paginate') === 'true', onchange: (e: Event) => setHead('paginate', (e.target as HTMLInputElement).checked ? 'true' : '') }), 'ページ番号')),
       group('ヘッダーとフッター',
@@ -216,6 +235,9 @@ function panels(): Record<string, () => Node[]> {
       group('開始',
         big('▶', '最初から', '最初のスライドから (F5)', () => void start(0)),
         big('▷', '現在から', 'このスライドから (Shift+F5)', () => void start(store.current))),
+      group('発表者ツール',
+        h('label', { title: '手元にノート・次のスライド・経過時間を、もう一方の画面にスライドを表示 (Alt+F5)' },
+          h('input', { type: 'checkbox', checked: settings.presenter, onchange: (e: Event) => setSettings({ presenter: (e.target as HTMLInputElement).checked }) }), '発表者ツールを使う')),
     ],
   }
   all.設定 = settingsPanel
@@ -229,6 +251,7 @@ function panels(): Record<string, () => Node[]> {
         },
       }))
     const info = canvas.objectState()
+    const several = canvas.state.count > 1
     all.オブジェクト = () => [
       group('塗りと線',
         color('塗り', '塗りつぶし', 'なし', (c) => canvas.patchObject({ background: c })),
@@ -239,13 +262,15 @@ function panels(): Record<string, () => Node[]> {
         btn('左', '左揃え', () => canvas.patchObject({ 'text-align': 'left' })),
         btn('中央', '中央揃え', () => canvas.patchObject({ 'text-align': 'center' })),
         btn('右', '右揃え', () => canvas.patchObject({ 'text-align': 'right' }))),
-      group('位置とサイズ', num('X', 'left'), num('Y', 'top'), num('幅', 'width'), num('高さ', 'height')),
+      several ? group('位置とサイズ', h('span', {}, `${canvas.state.count} 個を選択中`)) : group('位置とサイズ', num('X', 'left'), num('Y', 'top'), num('幅', 'width'), num('高さ', 'height')),
       group('配置',
+        btn('整列▾', several ? '選んだものどうしをそろえる' : 'スライドに対してそろえる(Shift を押しながらクリックで複数選択)', arrangeMenu, !!info?.locked),
         btn(info?.locked ? '固定を解除' : '固定', '段のように、ドラッグで動かない枠にする', canvas.toggleLock, info?.tag === 'img'),
         btn('文中に戻す', '元の場所の本文に戻す', canvas.returnToText, !info?.slot)),
       group('重なりと編集',
-        btn('前面へ', '最前面へ移動', () => canvas.editObjectSource((t, c) => reorderObject(t, c, true))),
-        btn('背面へ', '最背面へ移動', () => canvas.editObjectSource((t, c) => reorderObject(t, c, false))),
+        btn('前面へ', '最前面へ移動', () => canvas.stack(true)),
+        btn('背面へ', '最背面へ移動', () => canvas.stack(false)),
+        ...(/\.svg$/i.test(canvas.selectedImage()?.src ?? '') ? [btn('図を編集', '作図で作った図を編集する(ダブルクリックでも可)', () => void editDiagram())] : []),
         btn('複製', '複製 (Ctrl+D)', () => canvas.copyObject() && canvas.pasteObject()),
         btn('削除', '削除 (Delete)', canvas.deleteObject)),
     ]
@@ -276,7 +301,7 @@ export function render() {
   const slide = store.slideText
   // Skip rebuilding while nothing shown has changed, so inputs keep focus.
   const key = JSON.stringify([
-    tab, s && [s.kind, s.raw, !!s.placeholder], canvas.objectStyle(), canvas.state.selected, canvas.objectState()?.locked, store.deck.width,
+    tab, s && [s.kind, s.raw, !!s.placeholder], canvas.objectStyle(), canvas.state.selected, canvas.state.count, canvas.selectedImage()?.src, themes.options(), canvas.objectState()?.locked, store.deck.width,
     ...['theme', 'size', 'paginate', 'header', 'footer'].map((k) => getGlobal(store.text, k)), getDirective(slide, 'class'), files.docName(), store.modified, settings,
   ])
   if (key === last) return

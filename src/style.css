@@ -59,12 +59,14 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 .thumb:hover > .marpit { outline: 2px solid #9fc4c4; }
 .thumb[aria-current="true"] > .marpit { outline: 3px solid var(--accent); }
 .thumb[aria-current="true"] > b { color: var(--accent); font-weight: 700; }
+.thumb.overflow { position: relative; }
+.thumb.overflow::after { content: "!"; position: absolute; right: 4px; top: 4px; width: 20px; height: 20px; border-radius: 50%; background: var(--danger); color: #fff; font: 700 14px/20px "Segoe UI", sans-serif; text-align: center; }
 .thumb.dragging { opacity: .4; }
 #drop { position: absolute; left: 30px; right: 10px; height: 3px; background: var(--warm); border-radius: 2px; pointer-events: none; }
 .split { width: 5px; cursor: col-resize; background: var(--line); flex: none; touch-action: none; }
 .split:hover { background: var(--accent); }
 #stage { flex: 1; min-width: 240px; display: flex; flex-direction: column; background: var(--desk); }
-#viewport { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+#viewport { outline: none; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
 #board { position: relative; box-shadow: 0 3px 18px #0f2b2a2e; background: #fff; user-select: none; }
 #canvas { width: 100%; height: 100%; }
 #canvas > svg { display: block; width: 100%; height: 100%; }
@@ -87,6 +89,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #canvas .mm-object [data-mm-tex] { cursor: move; }
 .selbox { position: absolute; outline: 2px solid var(--warm); outline-offset: 1px; }
 .handle { position: absolute; width: 11px; height: 11px; background: #fff; border: 2px solid var(--warm); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: auto; touch-action: none; }
+.marquee { position: absolute; border: 1px solid var(--accent); background: #1f6f781f; }
 .guide { position: absolute; background: #e0457b; }
 #notes-bar { border-top: 1px solid var(--line); background: #fff; }
 #notes { display: block; width: 100%; border: 0; resize: vertical; min-height: 34px; max-height: 40vh; padding: 8px 14px; font: inherit; color: inherit; }
@@ -98,6 +101,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #code .cm-line.mm-active { background: #cfe5e5; }
 #status { display: flex; gap: 20px; padding: 3px 12px; background: var(--chrome); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 #status #hint { flex: 1; }
+#status #warning:not(:empty) { color: var(--danger); font-weight: 600; }
 
 /* Dialogs */
 .modal { width: 430px; border: 0; border-radius: 9px; padding: 20px 22px; box-shadow: 0 18px 60px #0f2b2a55; }
@@ -110,11 +114,50 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #toast { position: fixed; bottom: 44px; left: 50%; transform: translateX(-50%); z-index: 60; background: var(--ink); color: #fff; padding: 9px 17px; border-radius: 6px; max-width: 70vw; }
 #toast.error { background: var(--danger); }
 
+/* Diagram editor */
+.modal.diagram { width: min(1080px, 95vw); padding: 16px 20px; }
+.diagram h2 { margin: 0 0 10px; font-size: 16px; }
+.diagram .templates { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.diagram .templates button { padding: 5px 10px; }
+.diagram .templates button:hover { background: var(--accent-soft); border-color: var(--accent); }
+.diagram .panes { display: grid; grid-template-columns: 2fr 3fr; gap: 12px; height: min(480px, 56vh); }
+.diagram textarea { resize: none; padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; font: 13px/1.6 "Cascadia Code", Consolas, "BIZ UDGothic", monospace; color: inherit; white-space: pre; }
+.diagram .preview { min-width: 0; min-height: 0; border: 1px dashed var(--line); border-radius: 6px; padding: 10px; }
+.diagram .preview img { width: 100%; height: 100%; object-fit: contain; }
+.diagram .preview img:not([src]) { visibility: hidden; }
+.diagram .preview img.stale { opacity: .35; }
+.diagram .note { min-height: 20px; max-height: 80px; overflow: auto; margin: 6px 0 8px; font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+.diagram .note.error { color: var(--danger); }
+.diagram footer { align-items: center; }
+.diagram footer .where { margin-right: auto; }
+.diagram footer select { font: inherit; padding: 4px; }
+.modal button:disabled, .menu button:disabled { opacity: .4; cursor: default; }
+
 /* Presentation */
 #present { position: fixed; inset: 0; z-index: 100; background: #000; cursor: none; }
 #present > .marpit { width: 100%; height: 100%; }
 #present svg[data-marpit-svg] { display: block; width: 100%; height: 100%; }
 #present [data-marpit-fragment].mm-hidden { visibility: hidden; }
+
+#presenter { position: fixed; inset: 0; z-index: 100; display: grid; grid-template: auto 1fr / minmax(0, 1.75fr) minmax(0, 1fr); gap: 14px 20px; padding: 14px 20px 18px; background: #17211f; color: #e6eeec; font: 14px/1.5 "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif; user-select: none; }
+#presenter header { grid-column: span 2; display: flex; align-items: center; gap: 12px; }
+#presenter .gap { flex: 1; }
+#presenter .elapsed { font-size: 32px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+#presenter header span:not(.gap) { font-size: 18px; color: #a9bbb8; }
+#presenter button { font: inherit; color: inherit; background: #2b3a37; border: 1px solid #40524e; border-radius: 5px; padding: 5px 14px; cursor: pointer; }
+#presenter button:hover { background: var(--accent); }
+#presenter .slides, #presenter .side { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+#presenter .now, #presenter .next { background: #000; cursor: pointer; position: relative; max-width: 100%; }
+#presenter .now { flex: 0 1 auto; min-height: 0; margin: 0 auto; width: 100%; }
+#presenter .next { flex: none; width: 100%; max-height: 40vh; }
+#presenter .next::after { content: attr(data-end); position: absolute; inset: 0; display: grid; place-items: center; color: #a9bbb8; }
+#presenter :is(.now, .next) :is(.marpit, .marpit > svg) { display: block; width: 100%; height: 100%; }
+#presenter footer { display: flex; justify-content: center; align-items: center; gap: 18px; font-size: 18px; }
+#presenter small { color: #a9bbb8; }
+#presenter .bar { display: flex; align-items: center; gap: 6px; }
+#presenter .notes { flex: 1; min-height: 0; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #202d2a; border-radius: 6px; padding: 12px 16px; user-select: text; }
+#presenter .notes.none { color: #7f918e; }
+#presenter [data-marpit-fragment].mm-hidden { opacity: .3; }
 
 /* Laid out off-screen while exporting: auto-scaled headings measure themselves. */
 #print { position: absolute; left: -99999px; top: 0; width: 1280px; visibility: hidden; }
@@ -122,7 +165,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #print > svg { display: block; width: 100%; }
 @media print {
   html, body { height: auto; overflow: visible; }
-  #app, #present, #toast, .modal, .menu { display: none !important; }
+  #app, #present, #presenter, #toast, .modal, .menu { display: none !important; }
   #print { position: static; width: auto; visibility: visible; }
   #print > svg { width: 100vw; height: 100vh; break-after: page; }
   #print > svg:last-child { break-after: auto; }

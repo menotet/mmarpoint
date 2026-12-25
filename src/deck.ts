@@ -232,6 +232,23 @@ export class DeckRenderer {
     sourceMapPlugin(this.marp.markdown, this.collected)
   }
 
+  private own = new Map<string, string>()
+  /** CSS of the added themes. */
+  themes = () => [...this.own.values()]
+
+  /** Register a theme and return its name. Throws if the CSS is unusable. */
+  addTheme(css: string): string {
+    const { name } = this.marp.themeSet.add(css)
+    this.preview.themeSet.add(css)
+    this.own.set(name, css)
+    return name
+  }
+  removeTheme(name: string) {
+    this.own.delete(name)
+    this.marp.themeSet.delete(name)
+    this.preview.themeSet.delete(name)
+  }
+
   render(text: string): Deck {
     const { html, css, comments } = this.marp.render(text, { htmlAsArray: true })
     const raw = this.collected.current.slides
@@ -273,8 +290,10 @@ export class DeckRenderer {
 }
 
 /** Plain rendering for export, without editor attributes. */
-export function renderForExport(text: string) {
-  return new Marp({ script: true }).render(text)
+export function renderForExport(text: string, themes: string[] = []) {
+  const marp = new Marp({ script: true })
+  for (const css of themes) marp.themeSet.add(css)
+  return marp.render(text)
 }
 
 /** Smallest single replacement turning `a` into `b`. */
@@ -556,6 +575,13 @@ export function objectContent(slide: string, o: SlideObject): string | { src: st
   const html = slide.slice(o.from, o.to)
   if (o.tag === 'img') return { src: /\bsrc="([^"]*)"/.exec(html)?.[1] ?? '' }
   return trimLines(html.replace(/^<div[^>]*>/, '').replace(/<\/div>$/, ''))
+}
+
+/** Show another file in an image object. */
+export function setImage(slide: string, cls: string, src: string): string {
+  const o = getObjects(slide).find((x) => x.cls === cls && x.tag === 'img')
+  if (!o) return slide
+  return slide.slice(0, o.from) + slide.slice(o.from, o.to).replace(/\bsrc="[^"]*"/, () => `src="${src.replace(/"/g, '&quot;')}"`) + slide.slice(o.to)
 }
 
 /** Move an object to the front or back by changing its source order. */

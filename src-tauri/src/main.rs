@@ -2,11 +2,15 @@
 
 mod files;
 mod pdf;
+mod present;
+mod sync;
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("docimg", |_ctx, request| files::serve_image(&request))
+        .manage(sync::Watched::default())
+        .on_window_event(present::on_window_event)
         .setup(|_app| {
             // End-to-end tests send their own input; keep the real mouse out of it.
             #[cfg(debug_assertions)]
@@ -27,7 +31,12 @@ fn main() {
             files::import_image,
             files::import_image_bytes,
             files::image_data_url,
+            files::read_theme,
             pdf::export_pdf,
+            present::open_audience,
+            present::close_audience,
+            sync::watch_document,
+            sync::open_in_vscode,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start mmarpoint");

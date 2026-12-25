@@ -11,18 +11,21 @@
     "app": "tauri dev",
     "app:debug": "tauri build --debug --no-bundle -- --target-dir target/e2e",
     "app:build": "tauri build",
-    "e2e": "node tests/e2e.mjs"
+    "e2e": "node tests/e2e.mjs",
+    "e2e:all": "node tests/e2e-all.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/lang-yaml": "^6.1.4",
+    "@codemirror/merge": "^6.13.0",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
     "@marp-team/marp-core": "^4.4.0",
     "@tauri-apps/api": "^2.13.0",
     "codemirror": "^6.0.2",
-    "mathlive": "^0.111.4"
+    "mathlive": "^0.111.4",
+    "mermaid": "13.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",

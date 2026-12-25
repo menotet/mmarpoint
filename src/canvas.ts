@@ -1,5 +1,6 @@
 // The slide canvas: inline text editing and free-positioned objects.
-import { addObject, displayMath, findMath, insertFlow, cutBlock, spliceMath, getObjects, getRules, objectContent, removeObject, replaceSlide, setMarker, setRule, slideSource, editTable, detach, reattach, setLocked, type Deck, type EditKind, type Style } from './deck'
+import { arrange, bounds, type Arrangement, type Box } from './arrange'
+import { addObject, displayMath, findMath, insertFlow, cutBlock, spliceMath, getObjects, getRules, objectContent, removeObject, replaceSlide, setMarker, setRule, slideSource, editTable, detach, reattach, setLocked, setImage, reorderObject, type Deck, type EditKind, type Style } from './deck'
 import { toMarkdown, toPlain, toggleMark } from './inline'
 import { settings } from './settings'
 import { renderer, store } from './store'
@@ -24,13 +25,70 @@ interface Session {
 }
 
 let session: Session | null = null
+/** Classes of the selected objects. `selected`, the last one, stands for them in the ribbon. */
+let picked: string[] = []
 let selected: string | null = null
+const pick = (list: string[]) => {
+  picked = list
+  selected = list.at(-1) ?? null
+}
 let dragging = false
 let shown = ''
-let clipboard: { style: Style; content: ReturnType<typeof objectContent> } | null = null
+let clipboard: { style: Style; content: ReturnType<typeof objectContent> }[] = []
 
 /** Whether a pointer interaction owns the canvas. */
 export const busy = () => !!session || dragging
+
+let composing = false
+addEventListener('compositionstart', () => (composing = true), true)
+addEventListener('compositionend', () => (composing = false), true)
+/** Whether the text must not change underneath the user right now. */
+export const locked = () => dragging || composing || document.body.classList.contains('reordering') || !!document.querySelector('dialog[open]')
+
+/** End the open text edit if a change reaches into it. */
+export function yieldTo(changes: { from: number; to: number }[]) {
+  const s = session
+  if (s && changes.some((c) => c.from <= s.to && c.to >= s.from)) finish()
+  outdated = true
+}
+
+/** The rest of the slide changed while a text on it is being edited. */
+let outdated = false
+
+/**
+ * Update everything around the text being edited. That element and its parents
+ * must stay in the document, or the caret and an open IME would be lost.
+ * Returns false if the text now sits in a different structure.
+ */
+function patchAround(s: Session, root: DocumentFragment): boolean {
+  const i = store.deck.slides[store.current].edits.findIndex((e) => e.from <= s.from && e.to >= s.to)
+  const target = i < 0 ? null : root.querySelector(`[data-mm-e="${i}"]`)
+  // A paragraph that is still empty is not in the source; the slide is redrawn when it ends.
+  if (!target) return s.from === s.to
+  const pairs: [Element, Element][] = []
+  let live: Element | null = s.el
+  let next: Element | null = target
+  while (live && next && live !== canvas) {
+    if (live.tagName !== next.tagName) return false
+    pairs.push([live, next])
+    live = live.parentElement
+    next = next.parentElement
+  }
+  if (live !== canvas || next) return false
+  s.el.dataset.mmE = String(i)
+  for (const [a, b] of pairs) {
+    if (a !== s.el) {
+      for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name)
+      for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value)
+    }
+    const siblings = b.parentNode ? [...b.parentNode.childNodes] : [b]
+    const at = siblings.indexOf(b)
+    for (const n of [...a.parentNode!.childNodes]) if (n !== a) n.remove()
+    a.before(...siblings.slice(0, at))
+    a.after(...siblings.slice(at + 1))
+  }
+  return true
+}
 
 /** Refreshes ribbon state after a selection change. */
 export const hooks = { changed: () => {} }
@@ -41,6 +99,9 @@ export const state = {
   },
   get selected() {
     return selected
+  },
+  get count() {
+    return picked.length
   },
 }
 
@@ -70,16 +131,26 @@ export function render(force = false) {
       for (const a of fresh[i].attributes) s.setAttribute(a.name, a.value)
     })
     shown = ''
+    if (outdated && session) {
+      outdated = false
+      if (!patchAround(session, next.content)) return finish() // renders again
+      markObjects()
+    }
   } else if (force || html !== shown) {
     canvas.innerHTML = html
     shown = html
   }
   if (!session && !dragging) {
-    for (const o of getObjects(store.slideText)) objectEl(o.cls)?.classList.add('mm-object', ...(o.locked ? ['mm-locked'] : []))
-    if (selected && !objectEl(selected)) selected = null
+    outdated = false
+    markObjects()
+    if (!picked.every(objectEl)) pick(picked.filter(objectEl))
   }
   layout()
   markCode()
+}
+
+function markObjects() {
+  for (const o of getObjects(store.slideText)) objectEl(o.cls)?.classList.add('mm-object', ...(o.locked ? ['mm-locked'] : []))
 }
 
 function markCode() {
@@ -95,13 +166,6 @@ function markCode() {
 export const content = () => canvas.querySelector<HTMLElement>('section:not([data-marpit-advanced-background="background"],[data-marpit-advanced-background="pseudo"])')!
 const objectEl = (cls: string) => content()?.querySelector<HTMLElement>(`.${CSS.escape(cls)}`) ?? null
 const scaleOf = () => board.clientWidth / store.deck.width
-
-interface Box {
-  x: number
-  y: number
-  w: number
-  h: number
-}
 
 /** Element box in slide pixels, relative to the slide content area. */
 function boxOf(el: Element): Box {
@@ -123,25 +187,29 @@ const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 function drawSelection(guides: { x?: number; y?: number } = {}) {
   overlay.replaceChildren()
-  const el = selected && objectEl(selected)
-  if (!el || session) return
+  if (session) return
+  const els = picked.map(objectEl).filter((e) => !!e)
   const k = scaleOf()
+  if (!els.length) return
   const s = content().getBoundingClientRect()
   const b = board.getBoundingClientRect()
-  const r = el.getBoundingClientRect()
-  const box = overlay.appendChild(document.createElement('div'))
-  box.className = 'selbox'
-  Object.assign(box.style, { left: `${r.x - b.x}px`, top: `${r.y - b.y}px`, width: `${r.width}px`, height: `${r.height}px` })
-  // On small objects a full set would cover the content.
-  const small = r.height < 40 || r.width < 40
-  const handles = !small ? HANDLES : el.tagName === 'IMG' ? ['se'] : r.height < 40 ? ['w', 'e'] : ['n', 's']
-  for (const h of handles) {
-    const d = box.appendChild(document.createElement('div'))
-    d.className = 'handle'
-    d.dataset.h = h
-    d.style.left = h.includes('w') ? '0' : h.includes('e') ? '100%' : '50%'
-    d.style.top = h.includes('n') ? '0' : h.includes('s') ? '100%' : '50%'
-    d.style.cursor = `${h}-resize`
+  for (const el of els) {
+    const r = el.getBoundingClientRect()
+    const box = overlay.appendChild(document.createElement('div'))
+    box.className = 'selbox'
+    Object.assign(box.style, { left: `${r.x - b.x}px`, top: `${r.y - b.y}px`, width: `${r.width}px`, height: `${r.height}px` })
+    if (els.length > 1) continue // moved together, but resized one by one
+    // On small objects a full set would cover the content.
+    const small = r.height < 40 || r.width < 40
+    const handles = !small ? HANDLES : el.tagName === 'IMG' ? ['se'] : r.height < 40 ? ['w', 'e'] : ['n', 's']
+    for (const h of handles) {
+      const d = box.appendChild(document.createElement('div'))
+      d.className = 'handle'
+      d.dataset.h = h
+      d.style.left = h.includes('w') ? '0' : h.includes('e') ? '100%' : '50%'
+      d.style.top = h.includes('n') ? '0' : h.includes('s') ? '100%' : '50%'
+      d.style.cursor = `${h}-resize`
+    }
   }
   const line = (style: Partial<CSSStyleDeclaration>) => {
     const g = overlay.appendChild(document.createElement('div'))
@@ -153,9 +221,13 @@ function drawSelection(guides: { x?: number; y?: number } = {}) {
 }
 
 export function selectObject(cls: string | null) {
+  select(cls ? [cls] : [])
+}
+
+function select(list: string[]) {
   finish()
-  selected = cls
-  if (cls) viewport.focus()
+  pick(list)
+  if (list.length) viewport.focus()
   drawSelection()
   markCode()
   hooks.changed()
@@ -168,7 +240,7 @@ const COMMENTS = /<!--[\s\S]*?-->/g
 function begin(el: HTMLElement) {
   const e = store.fresh().slides[store.current].edits[+el.dataset.mmE!]
   if (!e) return
-  selected = null
+  pick([])
   const source = store.text.slice(e.from, e.to)
   const empty = el.hasAttribute('data-mm-empty')
   // Edit formatted text only if it can be written back without loss; otherwise edit its source.
@@ -247,6 +319,7 @@ store.onForeignChange = (changes) => {
   if (!session) return
   session.from = changes.mapPos(session.from, 1)
   session.to = Math.max(session.from, changes.mapPos(session.to, -1))
+  session.block = [changes.mapPos(session.block[0], 1), changes.mapPos(session.block[1], -1)]
   if (session.placeholder) session.placeholder.from = changes.mapPos(session.placeholder.from, -1)
 }
 
@@ -279,7 +352,7 @@ export function focusFirst() {
 function beginParagraph(place: (p: HTMLElement) => void, from: number, placeholder?: Session['placeholder']) {
   const el = document.createElement('p')
   place(el)
-  selected = null
+  pick([])
   session = { el, from, to: from, kind: 'p', raw: false, lead: '', trail: '', block: [from, from], placeholder }
   open(session, true)
   caret(el, false)
@@ -619,37 +692,35 @@ export function blockType(marker: string) {
 const px = (n: number) => `${Math.round(n)}px`
 
 export function insertObject(style: Style, body: string | { src: string }, edit = false) {
+  insertObjects([{ style, content: body }])
+  if (edit) editObject(selected!)
+}
+
+function insertObjects(list: { style: Style; content: string | { src: string } }[]) {
   finish()
-  let cls = ''
-  store.editSlide((s) => {
-    const r = addObject(s, { 'box-sizing': 'border-box', ...style }, body)
-    cls = r.cls
+  const added: string[] = []
+  store.editSlide((s) => list.reduce((slide, o) => {
+    const r = addObject(slide, { 'box-sizing': 'border-box', ...o.style }, o.content)
+    added.push(r.cls)
     return r.slide
-  })
+  }, s))
   store.fresh()
   render()
-  selectObject(cls)
-  if (edit) editObject(cls)
+  select(added)
 }
 
 export function objectStyle(): Style | null {
   return selected ? (getRules(store.slideText)[selected] ?? null) : null
 }
 
-export function patchObject(patch: Style, join = false) {
-  const cls = selected
-  if (!cls) return
-  const deck = store.fresh()
-  const src = slideSource(deck, store.current)
-  store.change(replaceSlide(deck, store.current, setRule(src, cls, { ...getRules(src)[cls], ...patch })), { join })
-  store.fresh()
-  hooks.changed()
+export function patchObject(patch: Style) {
+  editObjectSource((s, cls) => setRule(s, cls, { ...getRules(s)[cls], ...patch }))
 }
 
+/** Change each selected object in the slide's source, as one step. */
 export function editObjectSource(fn: (slide: string, cls: string) => string) {
-  if (!selected) return
-  const cls = selected
-  store.editSlide((s) => fn(s, cls))
+  if (!picked.length) return
+  store.editSlide((s) => picked.reduce(fn, s))
   store.fresh()
   hooks.changed()
 }
@@ -659,30 +730,133 @@ export function deleteObject() {
   selectObject(null)
 }
 
+/** Bring to the front or back, keeping the order among the selected. */
+export function stack(front: boolean) {
+  const order = getObjects(store.slideText).map((o) => o.cls).filter((c) => picked.includes(c))
+  if (!front) order.reverse()
+  store.editSlide((s) => order.reduce((t, cls) => reorderObject(t, cls, front), s))
+  store.fresh()
+  hooks.changed()
+}
+
 export function copyObject() {
   const src = store.slideText
-  const o = getObjects(src).find((x) => x.cls === selected)
-  const el = o && objectEl(o.cls)
-  if (o && el) {
+  const list = getObjects(src).flatMap((o) => {
+    const el = picked.includes(o.cls) && objectEl(o.cls)
+    if (!el) return []
     // Pasted onto the slide itself, so count from there.
     const b = boxOf(el)
-    clipboard = { style: { ...o.style, left: px(b.x), top: px(b.y) }, content: objectContent(src, o) }
-  }
-  return !!o
+    return [{ style: { ...o.style, left: px(b.x), top: px(b.y) }, content: objectContent(src, o) }]
+  })
+  if (list.length) clipboard = list
+  return !!list.length
 }
 
 export function pasteObject() {
-  if (!clipboard) return false
-  const { style, content } = clipboard
+  if (!clipboard.length) return false
   const shift = (v: string | undefined) => (v?.endsWith('px') ? px(parseFloat(v) + 24) : (v ?? ''))
-  clipboard = { content, style: { ...style, left: shift(style.left), top: shift(style.top) } }
-  insertObject(clipboard.style, content)
+  clipboard = clipboard.map(({ style, content }) => ({ content, style: { ...style, left: shift(style.left), top: shift(style.top) } }))
+  insertObjects(clipboard)
   return true
 }
 
+// ---- Several objects ----
+
+const isLocked = (cls: string) => !!objectEl(cls)?.classList.contains('mm-locked')
+
+/** The selected objects that move on their own: not columns, nor things inside another selected box. */
+function movable() {
+  const els = picked.map((cls) => ({ cls, el: objectEl(cls)! })).filter(({ cls, el }) => el && !isLocked(cls))
+  return els.filter(({ el }) => !els.some((o) => o.el !== el && o.el.contains(el))).map((o) => ({ ...o, box: boxOf(o.el), from: originOf(o.el) }))
+}
+
+function toggle(cls: string) {
+  // Columns stay put, so they do not join a group.
+  const rest = picked.filter((c) => c !== cls && !isLocked(c))
+  select(picked.includes(cls) ? rest : [...rest, cls])
+}
+
+export function selectAll() {
+  select(getObjects(store.slideText).filter((o) => !o.locked && objectEl(o.cls)).map((o) => o.cls))
+}
+
+/** Move the objects by changing `left` and `top` only. */
+function place(slide: string, items: { cls: string; box: Box; from: { x: number; y: number } }[]) {
+  return items.reduce((s, { cls, box, from }) => {
+    const next: Style = { ...getRules(s)[cls], left: px(box.x - from.x), top: px(box.y - from.y) }
+    delete next.right
+    delete next.bottom
+    return setRule(s, cls, next)
+  }, slide)
+}
+
+export function arrangeObjects(how: Arrangement) {
+  const items = movable()
+  if (!items.length) return
+  const k = scaleOf()
+  const { width, height } = content().getBoundingClientRect()
+  const boxes = arrange(items.map((i) => i.box), how, { x: 0, y: 0, w: width / k, h: height / k })
+  store.editSlide((s) => place(s, items.map((item, i) => ({ ...item, box: boxes[i] }))))
+  store.fresh()
+  hooks.changed()
+}
+
+/** Drag over empty space to select the objects inside the frame. */
+function marquee(e: PointerEvent, add: boolean) {
+  const before = add ? picked.filter((c) => !isLocked(c)) : []
+  if (!add) selectObject(null)
+  let frame: HTMLElement | null = null
+  let area = new DOMRect()
+  const move = (ev: PointerEvent) => {
+    if (!frame && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 5) return
+    frame ??= Object.assign(document.createElement('div'), { className: 'marquee' })
+    if (!frame.isConnected) overlay.append(frame)
+    area = new DOMRect(Math.min(e.clientX, ev.clientX), Math.min(e.clientY, ev.clientY), Math.abs(ev.clientX - e.clientX), Math.abs(ev.clientY - e.clientY))
+    const b = board.getBoundingClientRect()
+    Object.assign(frame.style, { left: `${area.x - b.x}px`, top: `${area.y - b.y}px`, width: `${area.width}px`, height: `${area.height}px` })
+  }
+  const stop = () => {
+    removeEventListener('pointermove', move)
+    removeEventListener('pointerup', stop)
+    removeEventListener('pointercancel', stop)
+    if (!frame) return
+    frame.remove()
+    const inside = getObjects(store.slideText).filter((o) => {
+      const r = !o.locked && objectEl(o.cls)?.getBoundingClientRect()
+      return r && r.left >= area.left && r.right <= area.right && r.top >= area.top && r.bottom <= area.bottom
+    }).map((o) => o.cls)
+    select([...before.filter((c) => !inside.includes(c)), ...inside])
+  }
+  addEventListener('pointermove', move)
+  addEventListener('pointerup', stop)
+  addEventListener('pointercancel', stop)
+}
+
+// ---- Image objects ----
+
+export function selectedImage(): { cls: string; src: string } | null {
+  const o = picked.length === 1 ? objectState() : null
+  const c = o && objectContent(store.slideText, o)
+  return o && c && typeof c !== 'string' ? { cls: o.cls, src: c.src.replace(/&quot;/g, '"').replace(/&amp;/g, '&') } : null
+}
+
+/** Show another file in an image object, keeping its width. */
+export function replaceImage(cls: string, src: string, ratio: number) {
+  store.editSlide((s) => {
+    const next = setImage(s, cls, src)
+    const rule = getRules(next)[cls]
+    return rule ? setRule(next, cls, { ...rule, height: px(parseFloat(rule.width) * ratio) || rule.height }) : next
+  })
+  store.fresh()
+  if (objectEl(cls)) selectObject(cls)
+}
+/** Set by the main module; opens the diagram of the selected image, if it is one. */
+export const imageEditor = { open: () => {} }
+
 function editObject(cls: string, x?: number, y?: number) {
   const el = objectEl(cls)
-  if (!el || el.tagName === 'IMG') return
+  if (!el) return
+  if (el.tagName === 'IMG') return /\.svg$/i.test(selectedImage()?.src ?? '') ? imageEditor.open() : undefined
   const hit = x === undefined ? null : (document.elementFromPoint(x, y!)?.closest<HTMLElement>('[data-mm-e]') ?? null)
   const target = hit && el.contains(hit) ? hit : el.querySelector<HTMLElement>('[data-mm-e]')
   if (target) {
@@ -805,10 +979,16 @@ viewport.addEventListener('pointerdown', (e) => {
   finish()
   swallow = true
   const target = document.elementFromPoint(e.clientX, e.clientY)
-  if (!target || !canvas.contains(target)) return selectObject(null)
+  const add = e.shiftKey || e.ctrlKey
+  if (!target || !canvas.contains(target)) return marquee(e, add)
   // Images in the text are dragged directly; a click edits as before.
   const holder = target.tagName === 'IMG' ? target.closest<HTMLElement>('p[data-mm-b]') : null
   const outer = target.closest('.mm-object')
+  if (add) {
+    const cls = outer && !outer.classList.contains('mm-locked') && getObjects(store.slideText).find((o) => outer.classList.contains(o.cls))?.cls
+    if (cls) return toggle(cls)
+    if (picked.length) return marquee(e, true)
+  }
   if (holder && (!outer || outer.classList.contains('mm-locked')) && !holder.textContent?.trim() && holder.querySelectorAll('img').length === 1 && !target.classList.contains('emoji')) {
     const b = store.fresh().slides[store.current].blocks[+holder.dataset.mmB!]
     selectObject(null)
@@ -820,6 +1000,8 @@ viewport.addEventListener('pointerdown', (e) => {
   if (obj && !(inColumn && target.closest('[data-mm-e], li, [data-mm-tex]'))) {
     const cls = getObjects(store.slideText).find((o) => obj.classList.contains(o.cls))?.cls
     if (cls) {
+      // One of several: they move together, and a mere click picks this one.
+      if (picked.length > 1 && picked.includes(cls)) return drag(e, cls, '', false, () => selectObject(cls))
       selectObject(cls)
       return inColumn ? undefined : drag(e, cls, '')
     }
@@ -827,7 +1009,7 @@ viewport.addEventListener('pointerdown', (e) => {
   // Beside the text of a list item still means that item.
   if (openMath(target)) return
   const el = target.closest<HTMLElement>('[data-mm-e]') ?? target.closest('li')?.querySelector<HTMLElement>('[data-mm-e]')
-  if (!el) return selectObject(null)
+  if (!el) return marquee(e, false)
   begin(el)
   caret(el, true)
   caretFromPoint(el, e.clientX, e.clientY)
@@ -845,7 +1027,7 @@ viewport.addEventListener('dblclick', (e) => {
 
 const SNAP = 6
 
-function drag(e: PointerEvent, cls: string, handle: string, join = false) {
+function drag(e: PointerEvent, cls: string, handle: string, join = false, click = () => {}) {
   const el = objectEl(cls)
   if (!el) return
   const deck: Deck = store.fresh()
@@ -853,10 +1035,12 @@ function drag(e: PointerEvent, cls: string, handle: string, join = false) {
   const src = slideSource(deck, index)
   const rule = getRules(src)[cls]
   const k = scaleOf()
-  const start = boxOf(el)
+  // Several objects keep their distances: their common frame moves and snaps.
+  const items = !handle && picked.length > 1 ? movable() : [{ cls, el, box: boxOf(el), from: originOf(el) }]
+  const start = bounds(items.map((i) => i.box))
   const from = originOf(el)
   const area = content().getBoundingClientRect()
-  const others = getObjects(src).filter((o) => o.cls !== cls).map((o) => objectEl(o.cls)).filter((o) => !!o).map((o) => boxOf(o!))
+  const others = getObjects(src).filter((o) => !items.some((i) => i.cls === o.cls)).map((o) => objectEl(o.cls)).filter((o) => !!o).map((o) => boxOf(o!))
   const xs = [0, area.width / k / 2, area.width / k, ...others.flatMap((o) => [o.x, o.x + o.w / 2, o.x + o.w])]
   const ys = [0, area.height / k / 2, area.height / k, ...others.flatMap((o) => [o.y, o.y + o.h / 2, o.y + o.h])]
   const snap = (edges: number[], lines: number[]) => {
@@ -867,7 +1051,7 @@ function drag(e: PointerEvent, cls: string, handle: string, join = false) {
   // Line up with the text as well.
   for (const block of content().querySelectorAll(':scope > :not(.mm-object)')) {
     const b = boxOf(block)
-    if (!b.h || block.contains(el)) continue
+    if (!b.h || items.some((i) => block.contains(i.el))) continue
     xs.push(b.x)
     ys.push(b.y, b.y + b.h)
   }
@@ -875,13 +1059,21 @@ function drag(e: PointerEvent, cls: string, handle: string, join = false) {
   let frame = 0
   let box = start
 
+  /** The objects as they are now, while the frame is at `box`. */
+  const moving = () => items.map((i) => ({ ...i, box: { ...i.box, x: i.box.x + box.x - start.x, y: i.box.y + box.y - start.y } }))
+
   const write = () => {
     frame = 0
+    if (!handle) {
+      store.change(replaceSlide(deck, index, place(src, moving())), { join: moved })
+      moved = true
+      return
+    }
     const next: Style = { ...rule, left: px(box.x - from.x), top: px(box.y - from.y) }
     delete next.right
     delete next.bottom
-    if (handle) delete next['max-width']
-    if (handle) Object.assign(next, { width: px(box.w), height: px(box.h), 'box-sizing': 'border-box' })
+    delete next['max-width']
+    Object.assign(next, { width: px(box.w), height: px(box.h), 'box-sizing': 'border-box' })
     // Always patch the snapshot taken at drag start, so no re-render is needed per frame.
     store.change(replaceSlide(deck, index, setRule(src, cls, next)), { join: moved })
     moved = true
@@ -920,7 +1112,8 @@ function drag(e: PointerEvent, cls: string, handle: string, join = false) {
       box = { x: l, y: t, w: r - l, h: b - t }
       Object.assign(el.style, { width: px(box.w), height: px(box.h), maxWidth: 'none', boxSizing: 'border-box' })
     }
-    Object.assign(el.style, { left: px(box.x - from.x), top: px(box.y - from.y), right: 'auto', bottom: 'auto' })
+    if (handle) Object.assign(el.style, { left: px(box.x - from.x), top: px(box.y - from.y), right: 'auto', bottom: 'auto' })
+    else for (const i of moving()) Object.assign(i.el.style, { left: px(i.box.x - i.from.x), top: px(i.box.y - i.from.y), right: 'auto', bottom: 'auto' })
     drawSelection(guides)
     frame ||= requestAnimationFrame(write)
   }
@@ -928,7 +1121,7 @@ function drag(e: PointerEvent, cls: string, handle: string, join = false) {
     removeEventListener('pointermove', move)
     removeEventListener('pointerup', stop)
     removeEventListener('pointercancel', stop)
-    if (!dragging) return
+    if (!dragging) return click()
     if (frame) cancelAnimationFrame(frame)
     write()
     dragging = false
@@ -942,9 +1135,10 @@ function drag(e: PointerEvent, cls: string, handle: string, join = false) {
 }
 
 export function nudge(dx: number, dy: number, join: boolean) {
-  const el = selected && objectEl(selected)
-  if (!el) return
-  const b = boxOf(el)
-  const from = originOf(el)
-  patchObject({ left: px(b.x - from.x + dx), top: px(b.y - from.y + dy) }, join)
+  const items = movable().map((i) => ({ ...i, box: { ...i.box, x: i.box.x + dx, y: i.box.y + dy } }))
+  if (!items.length) return
+  const deck = store.fresh()
+  store.change(replaceSlide(deck, store.current, place(slideSource(deck, store.current), items)), { join })
+  store.fresh()
+  hooks.changed()
 }

@@ -3,7 +3,9 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import * as canvas from './canvas'
 import { setNotes } from './deck'
 import * as files from './files'
-import { start } from './present'
+import { refresh, start } from './present'
+import { editDiagram } from './diagram'
+import * as themes from './themes'
 import { openMathEditor } from './math'
 import * as reorder from './reorder'
 import * as ribbon from './ribbon'
@@ -20,14 +22,17 @@ function refreshSlide() {
   const slide = store.deck.slides[store.current]
   if (document.activeElement !== notes) notes.value = slide.notes.join('\n\n')
   $('pos').textContent = `スライド ${store.current + 1} / ${store.deck.slides.length}`
+  thumbs.hooks.checked()
   ribbon.render()
 }
 
 function hint() {
   const s = canvas.state.session
   $('hint').textContent = !s
-    ? canvas.state.selected
-      ? 'ドラッグで移動、ダブルクリックで文字を編集'
+    ? canvas.state.count > 1
+      ? 'ドラッグでまとめて移動。「整列」でそろえられます'
+      : canvas.state.selected
+      ? 'ドラッグで移動、ダブルクリックで編集、Shift+クリックで複数選択'
       : 'クリックで文字や数式を編集、⠿ で並べ替え、✥ で自由に移動、余白をダブルクリックでテキストを追加'
     : s.raw && s.kind !== 'code'
       ? 'この部分は Markdown のまま編集します'
@@ -38,6 +43,11 @@ function hint() {
           : ''
 }
 
+canvas.imageEditor.open = () => void editDiagram()
+thumbs.hooks.checked = () => {
+  const text = thumbs.warning()
+  $('warning').textContent = text && `⚠ ${text}`
+}
 canvas.mathEditor.open = (target) => void openMathEditor(target)
 
 store.onRender = () => {
@@ -45,6 +55,7 @@ store.onRender = () => {
   canvas.render()
   thumbs.render()
   refreshSlide()
+  refresh()
   files.updateTitle()
   files.keepDraft()
   files.scheduleAutosave()
@@ -100,7 +111,7 @@ addEventListener('keydown', (e) => {
     e.preventDefault()
     void f()
   }
-  if (e.key === 'F5') return run(() => start(e.shiftKey ? store.current : 0))
+  if (e.key === 'F5') return run(() => start(e.shiftKey ? store.current : 0, e.altKey || undefined))
   if (ctrl && !e.altKey && ctrlKeys[key]) return run(() => ctrlKeys[key](e))
   if ((e.target as Element).closest('.cm-editor, input, textarea, select')) return
   if (ctrl && key === 'z') return run(e.shiftKey ? ribbon.redo : ribbon.undo)
@@ -109,6 +120,7 @@ addEventListener('keydown', (e) => {
     if (ctrl && editKeys[key]) run(editKeys[key])
     return
   }
+  if (ctrl && key === 'a') return run(canvas.selectAll)
   if (!canvas.state.selected) {
     if (ctrl && key === 'd') run(thumbs.duplicateSlide)
     else if (e.key === 'PageDown') run(() => store.select(store.current + 1))
@@ -185,4 +197,4 @@ onSettings(() => {
 store.init($('code'), newDeckSource())
 files.updateTitle()
 hint()
-void files.startup()
+void themes.load().then(files.startup)

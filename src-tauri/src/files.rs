@@ -45,7 +45,7 @@ fn mime_of(path: &Path) -> Option<&'static str> {
     IMAGE_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
 }
 
-fn stamp_of(path: &Path) -> io::Result<String> {
+pub fn stamp_of(path: &Path) -> io::Result<String> {
     let meta = fs::metadata(path)?;
     let nanos = meta
         .modified()?
@@ -75,7 +75,7 @@ pub fn startup_file() -> Option<String> {
     std::path::absolute(path).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Native file dialog. `kind`: open | save | image | html | pdf.
+/// Native file dialog. `kind`: open | save | image | css | html | pdf.
 #[tauri::command]
 pub async fn pick_path(app: AppHandle, kind: String, name: Option<String>, dir: Option<String>) -> Res<Option<String>> {
     // Native dialogs cannot be driven by the end-to-end tests, so debug builds
@@ -89,6 +89,7 @@ pub async fn pick_path(app: AppHandle, kind: String, name: Option<String>, dir: 
     dialog = match kind.as_str() {
         "open" | "save" => dialog.add_filter("Marp Markdown", &["md", "markdown"]),
         "image" => dialog.add_filter("画像", &images),
+        "css" => dialog.add_filter("Marp テーマ", &["css"]),
         "html" => dialog.add_filter("HTML", &["html"]),
         "pdf" => dialog.add_filter("PDF", &["pdf"]),
         other => return Err(format!("unknown dialog: {other}")),
@@ -100,7 +101,7 @@ pub async fn pick_path(app: AppHandle, kind: String, name: Option<String>, dir: 
         dialog = dialog.set_directory(dir);
     }
     let picked = match kind.as_str() {
-        "open" | "image" => dialog.blocking_pick_file(),
+        "open" | "image" | "css" => dialog.blocking_pick_file(),
         _ => dialog.blocking_save_file(),
     };
     picked
@@ -111,8 +112,22 @@ pub async fn pick_path(app: AppHandle, kind: String, name: Option<String>, dir: 
 #[tauri::command]
 pub async fn open_document(path: String) -> Res<Document> {
     let p = Path::new(&path);
-    let stamp = stamp_of(p).map_err(|e| describe(p, e))?;
-    let bytes = fs::read(p).map_err(|e| describe(p, e))?;
+    let read = || -> io::Result<(String, Vec<u8>, bool)> {
+        let stamp = stamp_of(p)?;
+        let bytes = fs::read(p)?;
+        let settled = stamp_of(p)? == stamp;
+        Ok((stamp, bytes, settled))
+    };
+    // Read again if another program wrote to it meanwhile.
+    let mut result = read();
+    for _ in 0..5 {
+        if matches!(result, Ok((_, _, true))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        result = read();
+    }
+    let (stamp, bytes, _) = result.map_err(|e| describe(p, e))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: UTF-8 のファイルではないため開けません", p.display()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -138,6 +153,16 @@ pub async fn save_document(path: String, text: String, crlf: bool, stamp: Option
 pub async fn write_export(path: String, text: String) -> Res<()> {
     let p = Path::new(&path);
     write_atomic(p, text.as_bytes()).map_err(|e| describe(p, e))
+}
+
+#[tauri::command]
+pub async fn read_theme(path: String) -> Res<String> {
+    let p = Path::new(&path);
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")) {
+        return Err("テーマには CSS ファイルを選んでください".into());
+    }
+    let text = fs::read_to_string(p).map_err(|e| describe(p, e))?;
+    Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
 /// Store image data in `<deck folder>/images/` and return the relative path.
