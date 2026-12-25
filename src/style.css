@@ -120,3 +120,14 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
   #print > svg { width: 100vw; height: 100vh; break-after: page; }
   #print > svg:last-child { break-after: auto; }
 }
+
+/* Reordering */
+#grips { position: absolute; inset: 0; pointer-events: none; }
+.grip { position: absolute; width: 16px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: #fff; color: var(--muted); box-shadow: 0 0 0 1px var(--line); font: 14px/22px "Segoe UI Symbol", sans-serif; text-align: center; cursor: grab; pointer-events: auto; touch-action: none; }
+.grip:hover { background: var(--accent); color: #fff; }
+.dropline { position: absolute; height: 4px; margin-top: -2px; border-radius: 2px; background: var(--warm); }
+#ghost { position: fixed; z-index: 40; max-width: 260px; padding: 5px 10px; border-radius: 5px; background: var(--ink); color: #fff; font: 12px/1.4 "Segoe UI", "Yu Gothic UI", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; opacity: .9; }
+.mm-moving { opacity: .35; }
+.thumb.drop-in > .marpit { outline: 4px solid var(--warm); }
+body.reordering, body.reordering * { cursor: grabbing !important; }
+@media print { #ghost { display: none !important; } }

@@ -166,3 +166,31 @@ test('empty headings and items are editable placeholders', () => {
   expect(deck.slides[0].html.match(/data-mm-empty/g)).toHaveLength(2)
   expect(deck.slides[0].edits[0].from).toBe(2)
 })
+
+const move = (text: string, a: number, b: number, side: 'before' | 'after' | 'child') => {
+  const { items } = r.render(text).slides[0]
+  return d.renumber(d.moveItem(text, items[a], items[b], side))
+}
+
+test('moving list items', () => {
+  expect(move('- a\n- b\n- c\n', 0, 2, 'after')).toBe('- b\n- c\n- a\n')
+  expect(move('- a\n- b\n- c\n', 2, 0, 'before')).toBe('- c\n- a\n- b\n')
+  expect(move('1. a\n2. b\n3. c\n\nend', 0, 1, 'after')).toBe('1. b\n2. a\n3. c\n\nend')
+  expect(move('- a\n  - a1\n- b\n', 1, 2, 'child')).toBe('- a\n- b\n  - a1\n')
+  expect(move('- a\n  - x\n\n1. n\n', 0, 2, 'after')).toBe('1. n\n1. a\n   - x\n')
+  expect(move('- a\n\n- b\n\n- c\n', 0, 2, 'after')).toBe('- b\n\n- c\n\n- a\n')
+})
+
+test('a heading that divides slides is not moved into another slide', () => {
+  const deck = r.render('---\nheadingDivider: 2\n---\n## A\n\nx\n\n## B\n')
+  expect(d.moveToSlide(deck, 0, [deck.slides[0].blocks[0].from, deck.slides[0].blocks[1].to], false, 1)).toBe(deck.text)
+})
+
+test('moving to another slide keeps colours', () => {
+  const deck = r.render('- <span class="fg-f00">a</span>\n- b\n\n<style scoped>\n.fg-f00 { color: #f00; }\n</style>\n\n---\n\n- c\n\n<!-- memo -->')
+  const next = r.render(d.moveToSlide(deck, 0, deck.slides[0].items[0], true, 1))
+  expect(d.slideSource(next, 0).startsWith('- b\n')).toBe(true)
+  expect(d.slideSource(next, 1)).toContain('- c\n- <span class="fg-f00">a</span>')
+  expect(d.getRules(d.slideSource(next, 1))['fg-f00']).toEqual({ color: '#f00' })
+  expect(next.slides[1].notes).toEqual(['memo'])
+})

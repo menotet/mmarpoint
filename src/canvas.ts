@@ -28,6 +28,9 @@ let dragging = false
 let shown = ''
 let clipboard: { style: Style; content: ReturnType<typeof objectContent> } | null = null
 
+/** Whether a pointer interaction owns the canvas. */
+export const busy = () => !!session || dragging
+
 /** Refreshes ribbon state after a selection change. */
 export const hooks = { changed: () => {} }
 
@@ -88,7 +91,7 @@ function markCode() {
   store.mark(active)
 }
 
-const content = () => canvas.querySelector<HTMLElement>('section:not([data-marpit-advanced-background="background"],[data-marpit-advanced-background="pseudo"])')!
+export const content = () => canvas.querySelector<HTMLElement>('section:not([data-marpit-advanced-background="background"],[data-marpit-advanced-background="pseudo"])')!
 const objectEl = (cls: string) => content()?.querySelector<HTMLElement>(`.${CSS.escape(cls)}`) ?? null
 const scaleOf = () => board.clientWidth / store.deck.width
 

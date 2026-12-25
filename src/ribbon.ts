@@ -1,5 +1,5 @@
 // Ribbon: tabs of command groups. Rebuilt whenever the relevant state changes.
-import { getDirective, getGlobal, reorderObject, setDirective, setGlobal, type Style } from './deck'
+import { getDirective, getGlobal, insertFlow, reorderObject, setDirective, setGlobal, type Style } from './deck'
 import * as canvas from './canvas'
 import * as files from './files'
 import * as thumbs from './thumbs'
@@ -104,11 +104,7 @@ function shapeMenu(anchor: HTMLElement) {
 
 function insertBlock(md: string) {
   canvas.finish()
-  store.editSlide((s) => {
-    // Flowing content goes before positioned objects, styles and notes.
-    const at = s.search(/^(?:<div class="mp|<img class="mp|<style scoped|<!--(?!\s*_?\w+\s*:))/m)
-    return at < 0 ? `${s}\n\n${md}` : `${s.slice(0, at).trimEnd()}\n\n${md}\n\n${s.slice(at)}`
-  })
+  store.editSlide((s) => insertFlow(s, md))
 }
 
 const SIZES = ['16', '20', '24', '28', '32', '40', '48', '60', '72', '96']

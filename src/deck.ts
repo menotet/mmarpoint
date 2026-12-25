@@ -15,11 +15,23 @@ export interface Editable {
   block: [number, number]
 }
 
+/** A top-level block. Blocks with the same `group` share a container (the slide or one box). */
+export interface Block {
+  from: number
+  to: number
+  /** Heading level, or 0. */
+  level: number
+  group: number
+}
+
 export interface Slide {
   from: number
   to: number
   html: string
   edits: Editable[]
+  /** Source ranges of list items with their children, in whole lines. */
+  items: [number, number][]
+  blocks: Block[]
   notes: string[]
 }
 
@@ -35,6 +47,9 @@ export interface Deck {
 export type Change = { from: number; to: number; insert: string }
 
 const HR = /^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$/
+
+/** Indentation, marker and following space of a list item line. */
+const ITEM = /^([ \t]*)([-*+]|\d+[.)])(?:([ \t]+)|$)/
 
 function lineStarts(text: string): number[] {
   const starts = [0]
@@ -67,7 +82,7 @@ export function cellRanges(line: string): [number, number][] {
 }
 
 interface Collected {
-  slides: { from: number; sep: number; edits: Editable[] }[]
+  slides: { from: number; sep: number; edits: Editable[]; items: [number, number][]; blocks: Block[]; group: number }[]
 }
 
 /** markdown-it rule: tag editable tokens with data-mm-e and collect their ranges. */
@@ -79,6 +94,11 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
     const id = tokens[i].meta?.mmEmpty
     return self.renderToken(tokens, i, options) + (id === undefined ? '' : `<span data-mm-e="${id}" data-mm-empty=""></span>`)
   }
+
+  const math = md.renderer.rules.marp_math_block
+  if (math)
+    md.renderer.rules.marp_math_block = (...args: any[]) =>
+      math(...args).replace(/^\s*<[\w-]+/, (tag: string) => `${tag} data-mm-b="${args[0][args[1]].meta?.mmBlock}"`)
 
   md.core.ruler.push('mm_source_map', (state: any) => {
     const collected: Collected = { slides: [] }
@@ -116,7 +136,7 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
         const line = t.map[0]
         const explicit = n > 0 && HR.test(lineAt(line))
         const sep = n === 0 ? 0 : starts[line]
-        slide = { sep, from: n === 0 ? 0 : explicit ? (starts[line + 1] ?? src.length) : sep, edits: [] }
+        slide = { sep, from: n === 0 ? 0 : explicit ? (starts[line + 1] ?? src.length) : sep, edits: [], items: [], blocks: [], group: 0 }
         collected.slides.push(slide)
         base = t.level + 1
         continue
@@ -128,6 +148,20 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
         block[1] = block[0] + src.slice(block[0], block[1]).trimEnd().length
       }
 
+      if (t.level === base && t.map && t.nesting >= 0 && !/^marpit_(comment|style)/.test(t.type)) {
+        if (t.type === 'html_block' && /<\/?div\b/.test(t.content)) slide.group++
+        else if (!/^\s*<img class="mp/.test(t.content)) {
+          const id = String(slide.blocks.length)
+          if (t.type === 'marp_math_block') t.meta = { ...t.meta, mmBlock: id }
+          else t.attrSet('data-mm-b', id)
+          slide.blocks.push({ from: block[0], to: block[1], level: t.type === 'heading_open' ? +t.tag[1] : 0, group: slide.group })
+        }
+      }
+      if (t.type === 'list_item_open' && ITEM.test(lineAt(t.map[0])) && !slide.items.some(([a]) => a === starts[t.map[0]])) {
+        const a = starts[t.map[0]]
+        t.attrSet('data-mm-i', String(slide.items.length))
+        slide.items.push([a, a + src.slice(a, lineEnd(t.map[1] - 1)).trimEnd().length])
+      }
       if (t.type === 'tr_open') row = { line: t.map ? t.map[0] : -1, cell: 0 }
       else if ((t.type === 'th_open' || t.type === 'td_open') && row.line >= 0) {
         const range = cellRanges(lineAt(row.line))[row.cell++]
@@ -202,6 +236,8 @@ export class DeckRenderer {
         to: i + 1 < raw.length ? raw[i + 1].sep : text.length,
         html: html[i],
         edits: s.edits,
+        items: s.items,
+        blocks: s.blocks,
         notes: comments[i] ?? [],
       })),
     }
@@ -479,4 +515,199 @@ export function setMarker(line: string, marker: string): string {
   const m = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-*+]|\d+[.)])(?:[ \t]+|$))?/.exec(line)!
   const indent = /^(?:[-*+]|\d)/.test(marker) ? m[1] : ''
   return indent + marker + line.slice(m[0].length)
+}
+
+// ---- Moving content -----------------------------------------------------
+
+/** Bullet of a list ending `text`, looking back from its last line to the item it belongs to. */
+function lastBullet(text: string): string {
+  const lines = text.trimEnd().split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) if (/^\S/.test(lines[i])) return ITEM.exec(lines[i])?.[2] ?? ''
+  return ''
+}
+
+/** Join two pieces of a slide as separate blocks. */
+function joinBlocks(left: string, right: string): string {
+  const a = left.replace(/(?:\n[ \t]*)+$/, '')
+  let b = right.replace(/^(?:[ \t]*\n)+/, '')
+  if (!a.trim() || !b) return a.trim() ? `${a}\n` : left + b
+  // Neighbouring lists with one bullet character would merge into a single,
+  // loosely spaced list. Another character keeps them apart. (`*` is avoided:
+  // Marp animates it.)
+  const bullet = lastBullet(a)
+  if (/^[-+]$/.test(bullet) && ITEM.exec(b.split('\n', 1)[0])?.[2] === bullet) {
+    const lines = b.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\S/.test(lines[i]) && !lines[i].startsWith(`${bullet} `)) break
+      if (lines[i].startsWith(bullet)) lines[i] = (bullet === '-' ? '+' : '-') + lines[i].slice(1)
+    }
+    b = lines.join('\n')
+  }
+  return `${a}\n\n${b}`
+}
+
+export const cutBlock = (text: string, [a, b]: [number, number]) => joinBlocks(text.slice(0, a), text.slice(b))
+
+/** Move a run of blocks to `at`, the edge of another block. */
+export function moveBlock(text: string, [a, b]: [number, number], at: number): string {
+  if (at >= a && at <= b) return text
+  const body = text.slice(a, b)
+  const parts = at < a ? [text.slice(0, at), body, text.slice(at, a), text.slice(b)] : [text.slice(0, a), text.slice(b, at), body, text.slice(at)]
+  return parts.filter((p, i) => i === 0 || p.trim()).reduce(joinBlocks)
+}
+
+/** Last block moving along with block `i`: a heading takes everything below it. */
+export function sectionEnd(blocks: Block[], i: number): number {
+  const { level, group } = blocks[i]
+  let j = i
+  while (level && blocks[j + 1]?.group === group && !(blocks[j + 1].level && blocks[j + 1].level <= level)) j++
+  return j
+}
+
+/** Whether content of `level` fits before `blocks[gap]` of a container without changing what belongs to which heading. */
+export function canDrop(blocks: Block[], gap: number, level: number): boolean {
+  const next = blocks[gap]
+  if (!next) return true
+  // Nothing goes above the leading title, except a heading of its rank.
+  if (gap === 0 && next.level) return level > 0 && level <= next.level
+  // A heading in the middle of a section would take over the rest of it.
+  return level === 0 || (next.level > 0 && next.level <= level)
+}
+
+/** Keep ordered lists counting up after items moved. */
+export function renumber(text: string): string {
+  const lines = text.split('\n')
+  let groups: { indent: number; at: number[] }[] = []
+  const done: number[][] = []
+  const close = (indent: number) => {
+    done.push(...groups.filter((g) => g.indent > indent).map((g) => g.at))
+    groups = groups.filter((g) => g.indent <= indent)
+  }
+  let fence = false
+  lines.forEach((line, i) => {
+    if (/^[ \t]*(?:```|~~~)/.test(line)) fence = !fence
+    if (fence || !line.trim()) return
+    const m = ITEM.exec(line)
+    const indent = /^[ \t]*/.exec(line)![0].length
+    close(m ? indent : indent - 1)
+    if (!m) return
+    const same = groups.find((g) => g.indent === indent)
+    if (!/^\d/.test(m[2])) return close(indent - 1)
+    if (same) same.at.push(i)
+    else groups.push({ indent, at: [i] })
+  })
+  close(-1)
+  for (const at of done) {
+    const numbers = at.map((i) => parseInt(ITEM.exec(lines[i])![2]))
+    if (numbers.every((n) => n === numbers[0])) continue // the "1. 1. 1." style
+    const first = Math.min(...numbers)
+    at.forEach((i, k) => {
+      const next = String(first + k)
+      // A wider marker would need its children re-indented; Markdown counts on by itself.
+      if (next.length === String(numbers[k]).length) lines[i] = lines[i].replace(/\d+/, next)
+    })
+  }
+  return lines.join('\n')
+}
+
+/** Rewrite an item for another place: indentation and marker follow the target. */
+function fitItem(item: string, target: string): string {
+  const from = ITEM.exec(item)!
+  const to = ITEM.exec(target)!
+  // Between ordered lists keep the number, so the list's lowest one survives for renumbering.
+  const marker = /^\d/.test(from[2]) && /^\d/.test(to[2]) ? parseInt(from[2]) + to[2].slice(-1) : to[2]
+  const shift = to[1].length - from[1].length + marker.length - from[2].length
+  const [head, ...rest] = item.split('\n')
+  return [
+    to[1] + marker + head.slice(from[1].length + from[2].length),
+    ...rest.map((l) => (!l.trim() ? l : shift > 0 ? ' '.repeat(shift) + l : l.slice(Math.min(-shift, /^[ \t]*/.exec(l)![0].length)))),
+  ].join('\n')
+}
+
+const cutLines = (text: string, [a, b]: [number, number]) => {
+  const left = text.slice(0, a)
+  const right = text.slice(b).replace(/^\n/, '')
+  return /^$|(?:^|\n)[ \t]*\n$/.test(left) ? left + right.replace(/^(?:[ \t]*\n)+/, '') : left + right
+}
+
+/** Whether the siblings around an item are separated by blank lines. */
+function isLoose(text: string, [a, b]: [number, number]): boolean {
+  const [, indent, marker] = ITEM.exec(text.slice(a, b))!
+  // Another kind of marker belongs to a different list.
+  const sibling = (line = '') => {
+    const m = ITEM.exec(line)
+    return m?.[1] === indent && m[2].slice(-1) === marker.slice(-1)
+  }
+  const after = /^\n[ \t]*\n(.*)/.exec(text.slice(b))
+  if (after && sibling(after[1])) return true
+  const before = text.slice(0, a)
+  if (!/\n[ \t]*\n$/.test(before)) return false
+  const lines = before.trimEnd().split('\n').reverse()
+  const line = lines.find((l) => l.trim() && /^[ \t]*/.exec(l)![0].length <= indent.length)
+  return sibling(line)
+}
+
+/** Move an item beside another, or (`child`) under one that has no children yet. */
+export function moveItem(text: string, item: [number, number], target: [number, number], side: 'before' | 'after' | 'child'): string {
+  if (target[0] >= item[0] && target[1] <= item[1]) return text
+  // The next item takes over the number, so a list whose first item leaves still
+  // starts the same. (One starting at 2 would not even parse below its parent.)
+  const own = ITEM.exec(text.slice(...item))!
+  const next = /^\n\s*?([^\n]*\S[^\n]*)/.exec(text.slice(item[1]))
+  const heir = next && ITEM.exec(next[1])
+  if (heir && /^\d/.test(own[2]) && heir[1] === own[1] && heir[2].length === own[2].length && heir[2].slice(-1) === own[2].slice(-1)) {
+    const mine = item[0] + own[1].length
+    const its = item[1] + next[0].length - next[1].length + heir[1].length
+    const n = own[2].length
+    text = text.slice(0, mine) + heir[2] + text.slice(mine + n, its) + own[2] + text.slice(its + n)
+  }
+  const moving = text.slice(...item)
+  const near = text.slice(...target)
+  let model = near
+  if (side === 'child') {
+    const parent = ITEM.exec(near)!
+    model = ' '.repeat(parent[1].length + parent[2].length + 1) + ITEM.exec(moving)![2]
+  }
+  // The first child starts its list at 1.
+  const first = (s: string) => (side === 'child' ? s.replace(/^(\s*)\d+/, (m, pad: string) => (m.length === pad.length + 1 ? `${pad}1` : m)) : s)
+  const body = first(fitItem(moving, model))
+  const at = side === 'before' ? target[0] : target[1]
+  const gap = side !== 'child' && isLoose(text, target) ? '\n\n' : '\n'
+  const insert = (t: string) => t.slice(0, at) + (side === 'before' ? body + gap : gap + body) + t.slice(at)
+  return at <= item[0] ? insert(cutLines(text, item)) : cutLines(insert(text), item)
+}
+
+/** Move a block or list item to the end of another slide's flowing content. */
+export function moveToSlide(deck: Deck, from: number, range: [number, number], isItem: boolean, to: number): string {
+  // A heading that divides slides would split the target slide in two.
+  if (!isItem && deck.dividers.some((n) => new RegExp(`^#{${n}}(?:[ \\t]|$)`, 'm').test(deck.text.slice(...range)))) return deck.text
+  const base = deck.slides[from].from + /^(?:[ \t]*\n)*/.exec(deck.text.slice(deck.slides[from].from, deck.slides[from].to))![0].length
+  const local: [number, number] = [range[0] - base, range[1] - base]
+  return withSlides(deck, (parts) => {
+    const next = [...parts]
+    const src = parts[from]
+    const raw = src.slice(...local)
+    const body = isItem ? fitItem(raw, (lastBullet(flowOf(parts[to])[0]) || ITEM.exec(raw)![2]) + ' ') : raw
+    next[from] = isItem ? renumber(cutLines(src, local)) : cutBlock(src, local)
+    let dest = insertFlow(parts[to], body, isItem)
+    // Colours and sizes are scoped to a slide, so their rules move along.
+    const rules = getRules(src)
+    for (const [, cls] of body.matchAll(/class="((?:fg|fs)-[\w-]+)"/g))
+      if (rules[cls] && !getRules(dest)[cls]) dest = setRule(dest, cls, rules[cls])
+    next[to] = dest
+    return next
+  })
+}
+
+/** Split a slide into flowing content, and positioned objects, scoped styles and notes. */
+function flowOf(slide: string): [string, string] {
+  const at = slide.search(/^(?:<div class="mp|<img class="mp|<style scoped|<!--(?!\s*_?\w+\s*:))/m)
+  return at < 0 ? [slide.trimEnd(), ''] : [slide.slice(0, at).trimEnd(), slide.slice(at)]
+}
+
+/** Add to the end of the flowing content; an item joins a list that is there. */
+export function insertFlow(slide: string, md: string, isItem = false): string {
+  const [flow, rest] = flowOf(slide)
+  const body = isItem && lastBullet(flow) ? `${flow}\n${md}` : joinBlocks(flow, md).trimEnd()
+  return rest ? `${body}\n\n${rest}` : body
 }

@@ -4,6 +4,7 @@ import * as canvas from './canvas'
 import { setNotes } from './deck'
 import * as files from './files'
 import { start } from './present'
+import * as reorder from './reorder'
 import * as ribbon from './ribbon'
 import { store } from './store'
 import * as thumbs from './thumbs'
@@ -25,7 +26,7 @@ function hint() {
   $('hint').textContent = !s
     ? canvas.state.selected
       ? 'ドラッグで移動、ダブルクリックで文字を編集'
-      : 'クリックで文字を編集、余白をダブルクリックでテキストを追加'
+      : 'クリックで文字を編集、左の ⠿ をドラッグで並べ替え、余白をダブルクリックでテキストを追加'
     : s.raw && s.kind !== 'code'
       ? 'この部分は Markdown のまま編集します'
       : s.kind === 'cell'
@@ -36,6 +37,7 @@ function hint() {
 }
 
 store.onRender = () => {
+  reorder.hide()
   canvas.render()
   thumbs.render()
   refreshSlide()
@@ -45,11 +47,13 @@ store.onRender = () => {
 store.onSelect = () => {
   if (canvas.state.session) canvas.finish()
   if (canvas.state.selected) canvas.selectObject(null)
+  reorder.hide()
   canvas.render()
   thumbs.select(true)
   refreshSlide()
 }
 canvas.hooks.changed = () => {
+  if (canvas.busy()) reorder.hide()
   ribbon.render()
   hint()
 }

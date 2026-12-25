@@ -9,7 +9,7 @@
     "test": "node tests/run.mjs",
     "tauri": "tauri",
     "app": "tauri dev",
-    "app:debug": "tauri build --debug --no-bundle",
+    "app:debug": "tauri build --debug --no-bundle -- --target-dir target/e2e",
     "app:build": "tauri build",
     "e2e": "node tests/e2e.mjs"
   },

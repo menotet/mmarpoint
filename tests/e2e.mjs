@@ -49,7 +49,7 @@ fs.writeFileSync(deckPath, START)
 const port = await new Promise((r) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) })
 })
-const app = spawn(path.resolve('src-tauri/target/debug/mmarpoint.exe'), [deckPath], {
+const app = spawn(path.resolve('src-tauri/target/e2e/debug/mmarpoint.exe'), [deckPath], {
   env: { ...process.env, MMARPOINT_TEST_PICK: dir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(dir, 'profile') },
 })
 const quit = (code) => {
@@ -325,6 +325,53 @@ await test('slides: add from layout, reorder by drag, duplicate, delete', async 
   await page.keyboard.press('Delete')
   await wait()
   assert.equal(await page.locator('.thumb').count(), 3)
+})
+await test('list items and blocks are reordered by dragging, also onto another slide', async () => {
+  await thumb(0).click()
+  const dragGrip = async (from, kind, to) => {
+    const b = await from.boundingBox()
+    await page.mouse.move(b.x + 6, b.y + 10)
+    const g = await page.locator(`.grip[data-kind="${kind}"]`).boundingBox()
+    await page.mouse.move(g.x + 8, g.y + 11, { steps: 4 })
+    await page.mouse.down()
+    await page.mouse.move(to.x, to.y, { steps: 6 })
+    await wait()
+    await shot(`6-reorder-${kind}`)
+  }
+  const below = async (l) => { const b = await l.boundingBox(); return { x: b.x + 10, y: b.y + b.height + 1 } }
+  const start = await code()
+  await dragGrip(el('li >> nth=0'), 'item', await below(el('li >> nth=2')))
+  await page.mouse.up()
+  await has('- 項目B\n- 項目C!\n- 項目A<strong>')
+  await page.keyboard.press('Control+z')
+  await wait()
+  assert.equal(await code(), start, 'one undo restores the order')
+  await dragGrip(el('li >> nth=0'), 'item', await below(el('li >> nth=2')))
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await wait()
+  assert.equal(await code(), start, 'Escape cancels')
+  // Dropping above the title lands below it, so the title stays the title.
+  const h = await el('h1').boundingBox()
+  await dragGrip(el('section > p >> nth=-1'), 'block', { x: h.x + 10, y: h.y - 2 })
+  await page.mouse.up()
+  await has('</span>\n\nリストの後\n\n最初の段落')
+  await page.keyboard.press('Control+z')
+  // Into a text box.
+  const m = await el('.mp2').boundingBox()
+  await dragGrip(el('section > p >> nth=0'), 'block', { x: m.x + 20, y: m.y + m.height - 2 })
+  await page.mouse.up()
+  await has('メモ\n\n最初の段落 **強い**\n\n</div>')
+  await page.keyboard.press('Control+z')
+  const t = await thumb(1).boundingBox()
+  await dragGrip(el('li >> nth=1'), 'item', { x: t.x + 70, y: t.y + 40 })
+  await page.mouse.up()
+  await wait()
+  assert.match(await thumb(1).textContent(), /項目B/)
+  assert.doesNotMatch(await thumb(0).textContent(), /項目B/)
+  await page.keyboard.press('Control+z')
+  await wait()
+  assert.equal(await code(), start)
 })
 await test('design tab changes theme, page numbers and slide class', async () => {
   await ribbon('デザイン')
