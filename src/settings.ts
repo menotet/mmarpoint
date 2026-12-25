@@ -1,4 +1,4 @@
-// Preferences of this computer, or of a portable folder. They never change the deck being edited.
+// Preferences, kept in config/settings.json beside the program. They never change the deck being edited.
 import { invoke } from '@tauri-apps/api/core'
 
 export interface Settings {
@@ -19,7 +19,6 @@ export interface Settings {
   themes: string[]
 }
 
-const KEY = 'mmarpoint.settings'
 export const DEFAULTS: Readonly<Settings> = {
   showCode: true, showNotes: true, codeSize: 13, wrapCode: true,
   snap: true, grips: true, autosave: false,
@@ -42,10 +41,10 @@ export function parseSettings(json: string | null): Settings {
   return result as unknown as Settings
 }
 
-/** Content of config/settings.json, given by the program when used as a portable folder. */
-const portable = (globalThis as { __MMARPOINT_SETTINGS__?: string }).__MMARPOINT_SETTINGS__
+/** Content of config/settings.json, handed over by the program; empty if there is no such file. */
+const stored = (globalThis as { __MMARPOINT_SETTINGS__?: string }).__MMARPOINT_SETTINGS__
 
-export const settings: Settings = parseSettings(portable ?? (typeof localStorage === 'undefined' ? null : localStorage.getItem(KEY)))
+export const settings: Settings = parseSettings(stored || null)
 
 /** Set by the main module. */
 export const hooks = { failed: (_error: unknown) => {} }
@@ -54,14 +53,17 @@ let writing: Promise<unknown> = Promise.resolve()
 const listeners: (() => void)[] = []
 export const onSettings = (fn: () => void) => void listeners.push(fn)
 
+function write() {
+  // One after another, so the newest wins.
+  const text = `${JSON.stringify(settings, null, 2)}\n`
+  writing = writing.then(() => invoke('write_settings', { text })).catch((e) => hooks.failed(e))
+}
+// Create the file on the first start, so it can be found and edited.
+if (stored === '') write()
+
 export function setSettings(patch: Partial<Settings>) {
   Object.assign(settings, patch)
-  if (portable === undefined) localStorage.setItem(KEY, JSON.stringify(settings))
-  else {
-    // One after another, so the newest wins.
-    const text = `${JSON.stringify(settings, null, 2)}\n`
-    writing = writing.then(() => invoke('write_settings', { text })).catch((e) => hooks.failed(e))
-  }
+  write()
   listeners.forEach((fn) => fn())
 }
 

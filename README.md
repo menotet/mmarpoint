@@ -33,7 +33,7 @@ npm run app:build     # インストーラーを作る(src-tauri/target/release/
 npm run app:portable  # インストール不要のフォルダーと zip を作る(src-tauri/target/portable/)
 ```
 
-ポータブル版は、exe の隣の `config/` に設定(`settings.json`)と内部データを保存します。`config/` がなければ `%LOCALAPPDATA%\app.mmarpoint.editor` を使います。
+設定(`settings.json`)と内部データは、exe の隣の `config/` に保存します。なければ作り、AppData は使いません。開発時は `src-tauri/target/debug/config/` です。
 
 ## テスト
 

@@ -1,6 +1,6 @@
 [package]
 name = "mmarpoint"
-version = "0.2.0-beta.2"
+version = "0.2.0-beta.3"
 edition = "2021"
 
 [build-dependencies]
@@ -19,4 +19,4 @@ strip = true
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

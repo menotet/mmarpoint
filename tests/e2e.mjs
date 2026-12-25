@@ -50,7 +50,7 @@ const port = await new Promise((r) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) })
 })
 const app = spawn(path.resolve('src-tauri/target/e2e/debug/mmarpoint.exe'), [deckPath], {
-  env: { ...process.env, MMARPOINT_TEST_PICK: dir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(dir, 'profile') },
+  env: { ...process.env, MMARPOINT_TEST_PICK: dir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
 })
 const quit = (code) => {
   app.kill()
@@ -95,7 +95,7 @@ const test = async (name, fn) => {
   } catch (e) {
     failed++
     console.log(`FAIL ${name}\n     ${String(e.message).split('\n').slice(0, 45).join('\n     ')}`)
-    if (process.env.E2E_DEBUG) console.log(await code(), '\n=== disk\n', fs.readFileSync(deckPath, 'utf8'), '\n=== page\n', await page.evaluate(() => [document.hasFocus(), document.getElementById('canvas').innerText, localStorage.getItem('mmarpoint.settings'), document.body.className, document.querySelector('dialog[open]')?.innerText]))
+    if (process.env.E2E_DEBUG) console.log(await code(), '\n=== disk\n', fs.readFileSync(deckPath, 'utf8'), '\n=== page\n', await page.evaluate(() => [document.hasFocus(), document.getElementById('canvas').innerText, document.body.className, document.querySelector('dialog[open]')?.innerText]))
     await shot(`fail-${failed}`)
     await page.keyboard.press('Escape').catch(() => {})
     await blank().catch(() => {})
@@ -615,7 +615,8 @@ await test('settings apply at once, persist, and autosave respects other program
   await thumb(0).click()
   await el('h1').hover()
   assert.equal(await page.locator('.grip').count(), 0)
-  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('mmarpoint.settings')))
+  await wait(300)
+  const stored = JSON.parse(fs.readFileSync(path.join(dir, 'config/settings.json'), 'utf8'))
   assert.deepEqual([stored.showNotes, stored.codeSize, stored.grips], [false, 18, false])
 
   await page.getByLabel('自動保存').check()

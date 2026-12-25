@@ -26,17 +26,15 @@ fn open(app: &AppHandle) -> tauri::Result<bool> {
         let here = main.current_monitor()?.map(|m| *m.position());
         screen = main.available_monitors()?.into_iter().find(|m| Some(*m.position()) != here);
     }
-    let mut window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("audience.html".into()))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("audience.html".into()))
         .title("mmarpoint - 発表画面")
         .inner_size(960.0, 540.0)
         .background_color(Color(0, 0, 0, 255))
         .visible(false)
-        .focused(false);
-    // Windows of one program must share their data folder.
-    if let Some(dir) = crate::portable::webview_dir() {
-        window = window.data_directory(dir);
-    }
-    let window = window.build()?;
+        .focused(false)
+        // Windows of one program must share their data folder.
+        .data_directory(crate::portable::webview_dir())
+        .build()?;
     if testing {
         window.set_ignore_cursor_events(true)?;
     }

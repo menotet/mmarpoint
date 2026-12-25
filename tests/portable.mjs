@@ -1,5 +1,5 @@
 // Checks a portable folder: settings are read from and written to its config folder.
-// Usage: node tests/portable.mjs <folder with mmarpoint.exe and config>   (it is copied first)
+// Usage: node tests/portable.mjs <folder with mmarpoint.exe>   (it is copied first)
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core'
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mmarpoint-portable-'))
 const dir = path.join(tmp, '持ち運び 用')
 fs.cpSync(process.argv[2], dir, { recursive: true })
+fs.rmSync(path.join(dir, 'config'), { recursive: true, force: true })
 const file = path.join(dir, 'config/settings.json')
 const read = () => JSON.parse(fs.readFileSync(file, 'utf8'))
 const deck = path.join(tmp, 'a.md')
@@ -43,14 +44,14 @@ async function run(work) {
 let code = 0
 try {
   await run(async (page) => {
+    await until(() => fs.existsSync(file) && read().codeSize === 13, 'config created')
     await page.getByRole('tab', { name: '設定' }).click()
     await page.getByLabel('コードの文字サイズ').selectOption('20')
     await page.getByLabel('ノート', { exact: true }).uncheck()
     await until(() => read().codeSize === 20 && read().showNotes === false, 'settings written')
-    assert.equal(await page.evaluate(() => localStorage.getItem('mmarpoint.settings')), null)
     assert.ok(fs.existsSync(path.join(dir, 'config/webview')))
   })
-  console.log('ok   settings are saved in config/settings.json')
+  console.log('ok   config is created, and settings are saved in config/settings.json')
   // Edited by hand, with a byte order mark.
   fs.writeFileSync(file, `\ufeff${JSON.stringify({ ...read(), codeSize: 16 }, null, 2)}`)
   await run(async (page, browser) => {

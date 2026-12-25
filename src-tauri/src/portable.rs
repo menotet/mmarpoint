@@ -1,52 +1,80 @@
-//! Portable use: with a `config` folder beside the program, everything it
-//! remembers is kept in there instead of the user's profile.
+//! Everything the program remembers is kept in the `config` folder beside it,
+//! which is created when missing. The user's profile (AppData) is not used.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
 use tauri::{App, WebviewWindowBuilder};
 
-/// The `config` folder, if there is one that can be written to.
-pub fn config_dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| usable(std::env::current_exe().ok()?.parent()?.join("config"))).as_deref()
+static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Find or create the folder. Must succeed before any window is opened.
+pub fn init() -> Result<(), String> {
+    let dir = location().map_err(|e| e.to_string())?;
+    prepare(&dir).map_err(|e| {
+        format!("設定を保存するフォルダーに書き込めません。\n{}\n({e})\n\nmmarpoint のフォルダーを、デスクトップやドキュメントなど書き込める場所へ移してから起動してください。", dir.display())
+    })?;
+    let _ = DIR.set(dir);
+    Ok(())
 }
 
-fn usable(dir: PathBuf) -> Option<PathBuf> {
-    // WebView2 cannot start with a read-only data folder.
+fn location() -> io::Result<PathBuf> {
+    // End-to-end tests run several copies of one program side by side.
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("MMARPOINT_TEST_PICK") {
+        return Ok(Path::new(&dir).join("config"));
+    }
+    Ok(std::env::current_exe()?.with_file_name("config"))
+}
+
+fn prepare(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
     let probe = dir.join(format!(".write-test-{}", std::process::id()));
-    fs::write(&probe, b"").ok()?;
-    let _ = fs::remove_file(probe);
-    Some(dir)
+    fs::write(&probe, b"")?;
+    fs::remove_file(probe)
 }
 
-pub fn webview_dir() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("webview"))
+fn config_dir() -> &'static Path {
+    DIR.get().expect("portable::init runs first")
+}
+
+pub fn webview_dir() -> PathBuf {
+    config_dir().join("webview")
 }
 
 /// Create the main window. The page needs the settings before its first line
 /// runs, so they are handed over by a script.
 pub fn open_main(app: &App) -> tauri::Result<()> {
-    let mut window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
-    if let Some(dir) = config_dir() {
-        let text = fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
-        let literal = serde_json::to_string(text.trim_start_matches('\u{feff}'))?;
-        window = window
-            .data_directory(dir.join("webview"))
-            .initialization_script(format!("window.__MMARPOINT_SETTINGS__ = {literal}"));
-    }
-    window.build()?;
+    let text = fs::read_to_string(config_dir().join("settings.json")).unwrap_or_default();
+    let literal = serde_json::to_string(text.trim_start_matches('\u{feff}'))?;
+    WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+        .data_directory(webview_dir())
+        .initialization_script(format!("window.__MMARPOINT_SETTINGS__ = {literal}"))
+        .build()?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn write_settings(text: String) -> Result<(), String> {
-    let dir = config_dir().ok_or("config フォルダーがありません")?;
-    let path = dir.join("settings.json");
+    let path = config_dir().join("settings.json");
     crate::files::write_atomic(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Tell the user why the program cannot start; there is no window yet.
+pub fn show_error(message: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::{
+            core::{w, HSTRING},
+            Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+        };
+        MessageBoxW(None, &HSTRING::from(message), w!("mmarpoint"), MB_OK | MB_ICONERROR);
+    }
+    #[cfg(not(windows))]
+    eprintln!("{message}");
 }
 
 #[cfg(test)]
@@ -54,12 +82,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_existing_folder_counts() {
+    fn creates_the_folder_or_reports_why_not() {
         let dir = std::env::temp_dir().join(format!("mmarpoint-portable-{}", std::process::id()));
-        assert_eq!(usable(dir.join("config")), None);
-        fs::create_dir_all(dir.join("config")).unwrap();
-        assert_eq!(usable(dir.join("config")), Some(dir.join("config")));
+        prepare(&dir.join("config")).unwrap();
         assert_eq!(fs::read_dir(dir.join("config")).unwrap().count(), 0);
+        prepare(&dir.join("config")).unwrap();
+        fs::write(dir.join("file"), b"").unwrap();
+        assert!(prepare(&dir.join("file")).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

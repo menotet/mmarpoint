@@ -7,6 +7,10 @@ mod present;
 mod sync;
 
 fn main() {
+    if let Err(message) = portable::init() {
+        portable::show_error(&message);
+        std::process::exit(1);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("docimg", |_ctx, request| files::serve_image(&request))
