@@ -3,11 +3,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { renderForExport } from './deck'
 import * as canvas from './canvas'
+import { newDeckSource, settings } from './settings'
 import { IMAGE_REF, resolveImage, store } from './store'
 import { dialog, toast } from './ui'
 
 const DRAFT = 'mmarpoint.draft'
-export const NEW_DECK = '---\nmarp: true\ntheme: default\npaginate: true\n---\n\n# \n'
 
 const win = getCurrentWindow()
 const baseName = (p: string) => p.replace(/^.*[\\/]/, '')
@@ -36,6 +36,7 @@ export function updateTitle() {
 /** True when it is fine to discard the current document. */
 async function mayLeave(): Promise<boolean> {
   canvas.finish()
+  await autosaving
   if (!store.modified) return true
   const { choice } = await dialog(`「${docName()}」への変更を保存しますか?`, [['save', '保存'], ['discard', '保存しない'], ['cancel', 'キャンセル']])
   if (choice === 'save') return save()
@@ -43,6 +44,7 @@ async function mayLeave(): Promise<boolean> {
 }
 
 function loaded() {
+  autosaveBlocked = false
   localStorage.removeItem(DRAFT)
   canvas.selectObject(null)
   canvas.render(true)
@@ -51,7 +53,7 @@ function loaded() {
 
 export async function newDeck() {
   if (!(await mayLeave())) return
-  store.load(NEW_DECK, null)
+  store.load(newDeckSource(), null)
   loaded()
 }
 
@@ -71,6 +73,7 @@ export async function open(path?: string) {
 
 export async function save(as = false): Promise<boolean> {
   canvas.finish()
+  await autosaving // it is about to change the stamp
   let path = store.path
   let stamp = store.stamp
   if (as || !path) {
@@ -94,6 +97,7 @@ export async function save(as = false): Promise<boolean> {
   const moved = store.path !== path
   store.path = path
   store.stamp = done
+  autosaveBlocked = false
   store.savedText = text
   localStorage.removeItem(DRAFT)
   if (moved) {
@@ -104,6 +108,41 @@ export async function save(as = false): Promise<boolean> {
   canvas.hooks.changed()
   toast('保存しました')
   return true
+}
+
+// ---- Autosave -----------------------------------------------------------
+
+let autosaveTimer = 0
+let autosaving: Promise<void> = Promise.resolve()
+/** Set after a failure, until the next successful manual save. */
+let autosaveBlocked = false
+
+export function scheduleAutosave() {
+  clearTimeout(autosaveTimer)
+  if (!settings.autosave || autosaveBlocked || !store.path || !store.modified) return
+  autosaveTimer = window.setTimeout(() => {
+    if (document.querySelector('dialog[open]')) return scheduleAutosave()
+    autosaving = autosaving.then(autosave)
+  }, 1500)
+}
+
+async function autosave() {
+  const { path, text, crlf, stamp } = store
+  if (!settings.autosave || autosaveBlocked || !path || !store.modified) return
+  try {
+    const next = await invoke<string>('save_document', { path, text, crlf, stamp })
+    if (store.path !== path) return
+    store.stamp = next
+    store.savedText = text
+    if (!store.modified) localStorage.removeItem(DRAFT)
+    updateTitle()
+    canvas.hooks.changed()
+    scheduleAutosave()
+  } catch (e) {
+    // Never overwrite someone else's change without asking: Ctrl+S does ask.
+    autosaveBlocked = true
+    toast(e === 'conflict' ? 'ファイルが別のアプリで変更されたため、自動保存を止めました。Ctrl+S で保存方法を選べます。' : `自動保存できませんでした: ${e}`, true)
+  }
 }
 
 // ---- Drafts -------------------------------------------------------------

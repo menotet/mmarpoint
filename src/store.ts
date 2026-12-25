@@ -3,14 +3,19 @@ import { basicSetup } from 'codemirror'
 import { markdown } from '@codemirror/lang-markdown'
 import { yamlFrontmatter } from '@codemirror/lang-yaml'
 import { indentWithTab, isolateHistory, redo, undo } from '@codemirror/commands'
-import { Annotation, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction, type ChangeDesc } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction, type ChangeDesc } from '@codemirror/state'
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { DeckRenderer, diff, replaceSlide, slideSource, type Deck } from './deck'
 
+import { onSettings, settings } from './settings'
+
 export const renderer = new DeckRenderer()
 /** Marks changes made by the active canvas text edit, which tracks its own range. */
 const ownEdit = Annotation.define<boolean>()
+
+const wrapping = new Compartment()
+const wrap = () => (settings.wrapCode ? EditorView.lineWrapping : [])
 
 type Marks = { slide: [number, number]; active: [number, number] | null }
 const setMarks = StateEffect.define<Marks>()
@@ -62,6 +67,7 @@ class Store {
     this.view = new EditorView({ parent, state: this.createState(text) })
     this.savedText = text
     this.fresh()
+    onSettings(() => this.view.dispatch({ effects: wrapping.reconfigure(wrap()) }))
   }
 
   private createState(text: string) {
@@ -71,7 +77,7 @@ class Store {
         basicSetup,
         yamlFrontmatter({ content: markdown() }),
         keymap.of([indentWithTab]),
-        EditorView.lineWrapping,
+        wrapping.of(wrap()),
         marksField,
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {

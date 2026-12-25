@@ -1,6 +1,7 @@
 // The slide canvas: inline text editing and free-positioned objects.
-import { addObject, getObjects, getRules, objectContent, removeObject, replaceSlide, setMarker, setRule, slideSource, editTable, type Deck, type EditKind, type Style } from './deck'
+import { addObject, displayMath, findMath, insertFlow, cutBlock, spliceMath, getObjects, getRules, objectContent, removeObject, replaceSlide, setMarker, setRule, slideSource, editTable, type Deck, type EditKind, type Style } from './deck'
 import { toMarkdown, toPlain, toggleMark } from './inline'
+import { settings } from './settings'
 import { renderer, store } from './store'
 
 const canvas = document.getElementById('canvas')!
@@ -178,6 +179,7 @@ function open(s: Session, empty: boolean, source = '') {
     s.el.dataset.mmRaw = ''
   } else if (empty) s.el.innerHTML = '<br>'
   s.el.contentEditable = s.raw ? 'plaintext-only' : 'true'
+  s.el.querySelectorAll<HTMLElement>('[data-mm-tex]').forEach((m) => m.setAttribute('contenteditable', 'false'))
   s.el.spellcheck = false
   s.el.focus({ preventScroll: true })
   drawSelection()
@@ -457,6 +459,100 @@ canvas.addEventListener('paste', (e) => {
 })
 canvas.addEventListener('drop', (e) => e.preventDefault())
 
+// ---- Formulas ------------------------------------------------------------
+
+export interface MathTarget {
+  tex: string
+  /** Inline in a sentence, as opposed to on its own line. */
+  inline: boolean
+  /** Whether both forms are possible here. */
+  choice: boolean
+  isNew: boolean
+  /** Write the result; empty TeX removes the formula. */
+  apply: (tex: string, inline: boolean) => void
+}
+
+const commit = (next: string) => {
+  store.change(next)
+  store.fresh()
+  render(true)
+  hooks.changed()
+}
+
+/** Where a new formula goes: at the caret, or as a block of its own. */
+export function newMath(): MathTarget {
+  const s = session
+  const sel = getSelection()
+  if (!s || s.kind === 'code' || !sel?.rangeCount || !s.el.contains(sel.anchorNode)) {
+    finish()
+    return { tex: '', inline: false, choice: false, isNew: true, apply: (tex) => tex.trim() && store.editSlide((src) => insertFlow(src, displayMath(tex))) }
+  }
+  // Find the caret in the Markdown by serialising with a marker in its place.
+  const range = sel.getRangeAt(0)
+  range.collapse(false)
+  const atom = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)?.closest('[data-mm-tex]')
+  if (atom) range.setStartAfter(atom)
+  const marker = document.createTextNode('\ue010')
+  range.insertNode(marker)
+  const md = indentLines(s, encode(s, s.el.childNodes))
+  marker.remove()
+  const [before, after] = md.split('\ue010')
+  const { from, to, lead, trail, kind } = s
+  const e = store.fresh().slides[store.current].edits.find((x) => x.from === from)
+  const end = e?.block[1] ?? to
+  finish()
+  const empty = !before.trim() && !after.trim()
+  return {
+    tex: '', inline: true, isNew: true,
+    choice: kind === 'p' || kind === 'heading',
+    apply: (tex, inline) => {
+      if (!tex.trim()) return
+      const text = store.text
+      if (inline) return commit(text.slice(0, from) + lead + spliceMath(before, tex, after) + trail + text.slice(Math.min(to, text.length)))
+      if (empty) return store.editSlide((src) => insertFlow(src, displayMath(tex)))
+      commit(`${text.slice(0, end)}\n\n${displayMath(tex)}${text.slice(end).replace(/^\n(?=\S)/, '\n\n')}`)
+    },
+  }
+}
+
+/** The formula shown by an element, for editing in place. */
+function mathAt(el: HTMLElement): MathTarget | null {
+  const tex = el.dataset.mmTex!
+  if (el.dataset.mmB !== undefined) {
+    const b = store.fresh().slides[store.current].blocks[+el.dataset.mmB]
+    return b ? {
+      tex, inline: false, choice: false, isNew: false,
+      apply: (next) => commit(next.trim() ? store.text.slice(0, b.from) + displayMath(next) + store.text.slice(b.to) : cutBlock(store.text, [b.from, b.to])),
+    } : null
+  }
+  const host = el.closest<HTMLElement>('[data-mm-e]') ?? session?.el
+  if (!host) return null
+  const all = [...host.querySelectorAll<HTMLElement>('[data-mm-tex]')].map((m) => m.dataset.mmTex!)
+  const index = [...host.querySelectorAll('[data-mm-tex]')].indexOf(el)
+  const live = session?.el === host ? session.from : null
+  finish()
+  const { edits } = store.fresh().slides[store.current]
+  const e = live === null ? edits[+host.dataset.mmE!] : edits.find((x) => x.from === live)
+  const at = e && findMath(store.text.slice(e.from, e.to), all.slice(0, index + 1))
+  if (!e || !at) return null
+  const [a, b] = [e.from + at[0], e.from + at[1]]
+  return {
+    tex, inline: true, choice: false, isNew: false,
+    apply: (next) => commit(spliceMath(store.text.slice(0, a), next, store.text.slice(b))),
+  }
+}
+
+/** Opens the formula editor; set by the app. */
+export const mathEditor = { open: (_: MathTarget) => {} }
+
+function openMath(target: Element | null): boolean {
+  const el = target?.closest<HTMLElement>('[data-mm-tex]')
+  if (!el || !canvas.contains(el) || session?.raw) return false
+  const found = mathAt(el)
+  if (found) mathEditor.open(found)
+  return !!found
+}
+
 // ---- Formatting ---------------------------------------------------------
 
 const TAGS: Record<string, string> = { bold: 'strong,b', italic: 'em,i', strike: 's,del,strike', underline: 'u', mark: 'mark', code: 'code' }
@@ -624,7 +720,10 @@ viewport.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return
   const handle = (e.target as HTMLElement).dataset?.h
   if (handle && selected) return drag(e, selected, handle)
-  if (session?.el.contains(e.target as Node)) return
+  if (session?.el.contains(e.target as Node)) {
+    if ((e.target as Element).closest('[data-mm-tex]') && openMath(e.target as Element)) swallow = true
+    return
+  }
   if (document.activeElement instanceof HTMLElement && !session) document.activeElement.blur()
   finish()
   swallow = true
@@ -639,6 +738,7 @@ viewport.addEventListener('pointerdown', (e) => {
     }
   }
   // Beside the text of a list item still means that item.
+  if (openMath(target)) return
   const el = target.closest<HTMLElement>('[data-mm-e]') ?? target.closest('li')?.querySelector<HTMLElement>('[data-mm-e]')
   if (!el) return selectObject(null)
   begin(el)
@@ -648,6 +748,7 @@ viewport.addEventListener('pointerdown', (e) => {
 
 viewport.addEventListener('dblclick', (e) => {
   if (session) return
+  if (selected && openMath(document.elementFromPoint(e.clientX, e.clientY))) return
   if (selected) return editObject(selected, e.clientX, e.clientY)
   const r = content().getBoundingClientRect()
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return
@@ -699,7 +800,8 @@ function drag(e: PointerEvent, cls: string, handle: string) {
     if (!handle) {
       if (ev.shiftKey) Math.abs(dx) > Math.abs(dy) ? (dy = 0) : (dx = 0)
       box = { ...start, x: start.x + dx, y: start.y + dy }
-      if (!ev.altKey) {
+      // Alt inverts the setting for one drag.
+      if (settings.snap !== ev.altKey) {
         const sx = snap([box.x, box.x + box.w / 2, box.x + box.w], xs)
         const sy = snap([box.y, box.y + box.h / 2, box.y + box.h], ys)
         if (sx) [box.x, guides.x] = [box.x + sx.d, sx.at]

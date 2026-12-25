@@ -95,10 +95,17 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
     return self.renderToken(tokens, i, options) + (id === undefined ? '' : `<span data-mm-e="${id}" data-mm-empty=""></span>`)
   }
 
-  const math = md.renderer.rules.marp_math_block
-  if (math)
-    md.renderer.rules.marp_math_block = (...args: any[]) =>
-      math(...args).replace(/^\s*<[\w-]+/, (tag: string) => `${tag} data-mm-b="${args[0][args[1]].meta?.mmBlock}"`)
+  // Formulas carry their TeX, so the canvas can keep and edit them as units.
+  for (const rule of ['marp_math_block', 'marp_math_inline']) {
+    const render = md.renderer.rules[rule]
+    if (!render) continue
+    md.renderer.rules[rule] = (...args: any[]) => {
+      const token = args[0][args[1]]
+      const block = token.meta?.mmBlock
+      return render(...args).replace(/^\s*<[\w-]+/, (tag: string) =>
+        `${tag} data-mm-tex="${md.utils.escapeHtml(token.content.trim())}"${block === undefined ? '' : ` data-mm-b="${block}"`}`)
+    }
+  }
 
   md.core.ruler.push('mm_source_map', (state: any) => {
     const collected: Collected = { slides: [] }
@@ -215,6 +222,7 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
 export class DeckRenderer {
   private collected: { current: Collected } = { current: { slides: [] } }
   private marp = new Marp({ script: false })
+  private preview = new Marp({ script: false })
 
   constructor() {
     sourceMapPlugin(this.marp.markdown, this.collected)
@@ -241,6 +249,16 @@ export class DeckRenderer {
         notes: comments[i] ?? [],
       })),
     }
+  }
+
+  /** A formula as this deck will show it, and whether it has an error. */
+  math(tex: string, display: boolean, head = ''): { html: string; error: boolean } {
+    const source = display ? displayMath(tex) : inlineMath(tex)
+    const { html } = this.preview.render(`${head}${source}`, { htmlAsArray: true })
+    const body = /<section[^>]*>([\s\S]*)<\/section>/.exec(html[0])?.[1] ?? ''
+    // Unknown commands are not errors to either engine: they print the name, backslash included.
+    const undefinedMacro = /"mtext" fill="red"[^>]*><path data-c="5C"|<mtext>\\/.test(body)
+    return { html: body, error: undefinedMacro || /data-mjx-error|katex-error|data-background="true"/.test(body) }
   }
 
   /** Whether two inline sources produce the same output. */
@@ -710,4 +728,29 @@ export function insertFlow(slide: string, md: string, isItem = false): string {
   const [flow, rest] = flowOf(slide)
   const body = isItem && lastBullet(flow) ? `${flow}\n${md}` : joinBlocks(flow, md).trimEnd()
   return rest ? `${body}\n\n${rest}` : body
+}
+
+// ---- Formulas -----------------------------------------------------------
+
+export const displayMath = (tex: string) => `$$\n${tex.trim().replace(/\n\s*\n/g, '\n')}\n$$`
+
+/** `$…$` on one line, and without `|`, which would end a table cell. */
+export const inlineMath = (tex: string) =>
+  `$${tex.trim().replace(/\s*\n\s*/g, ' ').replace(/\\\|/g, '\\Vert ').replace(/\|/g, '\\vert ').replace(/ {2,}/g, ' ').trim()}$`
+
+/** Put a formula between two pieces of text. A digit right after `$` would keep it from parsing. */
+export const spliceMath = (before: string, tex: string, after: string) =>
+  tex.trim() ? before + inlineMath(tex) + (/^\d/.test(after) ? ' ' : '') + after : before + after
+
+/** Range of the `n`th inline formula in `source`, given the TeX of the first n + 1. */
+export function findMath(source: string, texs: string[]): [number, number] | null {
+  // Blank out code spans and escaped dollars, which may look the same.
+  const text = source.replace(/(`+)[\s\S]*?\1|\\\$/g, (m) => ' '.repeat(m.length))
+  let range: [number, number] | null = null
+  for (const tex of texs) {
+    const at = text.indexOf(`$${tex}$`, range?.[1] ?? 0)
+    if (at < 0) return null
+    range = [at, at + tex.length + 2]
+  }
+  return range
 }

@@ -1,6 +1,7 @@
 // Drag handles that reorder blocks and list items, or move them to another slide.
 import * as canvas from './canvas'
 import { canDrop, moveBlock, moveItem, moveToSlide, renumber, replaceSlide, sectionEnd, slideSource, type Block } from './deck'
+import { settings } from './settings'
 import { store } from './store'
 import { h } from './ui'
 
@@ -219,7 +220,7 @@ function grip(source: Movable, kind: 'item' | 'block', x: number, y: number) {
 }
 
 viewport.addEventListener('pointermove', (e) => {
-  if (active || e.buttons || canvas.busy()) return
+  if (!settings.grips || active || e.buttons || canvas.busy()) return
   const over = e.target as Element
   if (layer.contains(over) || !canvas.content()?.contains(over)) return // stay reachable across the gap
   const block = blockOf(over)

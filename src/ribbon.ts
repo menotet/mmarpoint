@@ -1,11 +1,13 @@
 // Ribbon: tabs of command groups. Rebuilt whenever the relevant state changes.
 import { getDirective, getGlobal, insertFlow, reorderObject, setDirective, setGlobal, type Style } from './deck'
 import * as canvas from './canvas'
+import { openMathEditor } from './math'
 import * as files from './files'
 import * as thumbs from './thumbs'
 import { start } from './present'
+import { DEFAULTS, setSettings, settings, type Settings } from './settings'
 import { store } from './store'
-import { colorMenu, dialog, h, openMenu } from './ui'
+import { colorMenu, h, openMenu } from './ui'
 
 const root = document.getElementById('ribbon')!
 let tab = 'ホーム'
@@ -111,6 +113,32 @@ const SIZES = ['16', '20', '24', '28', '32', '40', '48', '60', '72', '96']
 const sizeMenu = (el: HTMLElement) =>
   openMenu(el, [menuItem('標準', () => canvas.textStyle('fs', '')), ...SIZES.map((s) => menuItem(`${s} px`, () => canvas.textStyle('fs', `${s}px`)))])
 
+// ---- Settings ----
+
+const THEMES: [string, string][] = [['default', 'Default'], ['gaia', 'Gaia'], ['uncover', 'Uncover']]
+const RATIOS: [string, string][] = [['16:9', '16:9'], ['4:3', '4:3']]
+
+function settingsPanel(): Node[] {
+  const check = (label: string, key: keyof Settings, title: string) =>
+    h('label', { title }, h('input', { type: 'checkbox', checked: settings[key], onchange: (e: Event) => setSettings({ [key]: (e.target as HTMLInputElement).checked }) }), label)
+  return [
+    group('表示',
+      check('コード', 'showCode', '右側の Markdown を表示'),
+      check('ノート', 'showNotes', '発表者ノートの欄を表示'),
+      h('label', {}, 'コードの文字', select('コードの文字サイズ', String(settings.codeSize), [11, 12, 13, 14, 16, 18, 20, 24].map((n) => [String(n), `${n} px`]), (v) => setSettings({ codeSize: +v }))),
+      check('折り返し', 'wrapCode', 'コードの長い行を折り返す')),
+    group('編集',
+      check('吸着', 'snap', 'ドラッグ中に中央や端へそろえる(Alt を押している間は逆になる)'),
+      check('並べ替えのつまみ', 'grips', '本文の項目の左に ⠿ を表示'),
+      check('自動保存', 'autosave', '保存先のあるファイルを、編集が止まると自動で上書き保存')),
+    group('新規作成の既定値',
+      h('label', {}, 'テーマ', select('新規作成のテーマ', settings.newTheme, THEMES, (v) => setSettings({ newTheme: v }))),
+      h('label', {}, '比率', select('新規作成の比率', settings.newSize, RATIOS, (v) => setSettings({ newSize: v }))),
+      check('ページ番号', 'newPaginate', '新しい資料にページ番号を付ける')),
+    group('リセット', btn('初期設定に戻す', 'すべての設定を初期値に戻す', () => setSettings(DEFAULTS))),
+  ]
+}
+
 // ---- Tabs ----
 
 function panels(): Record<string, () => Node[]> {
@@ -165,11 +193,7 @@ function panels(): Record<string, () => Node[]> {
       group('本文',
         big('▦', '表', '3 × 3 の表を挿入', () => insertBlock(TABLE)),
         big('{ }', 'コード', 'コードブロックを挿入', () => insertBlock('```js\nconsole.log("Hello")\n```')),
-        big('∑', '数式', '数式を挿入', async () => {
-          canvas.finish()
-          const { choice, value } = await dialog('数式を LaTeX で入力してください', [['ok', '挿入'], ['no', 'キャンセル']], 'E = mc^2')
-          if (choice === 'ok' && value.trim()) insertBlock(`$$\n${value.trim()}\n$$`)
-        })),
+        big('∑', '数式', '数式エディターを開く。文字の編集中は、その位置に入る (Ctrl+E)', () => void openMathEditor(canvas.newMath()))),
       group('背景画像',
         big('▣', '全面', '背景全体に画像を敷く', () => void files.backgroundImage('')),
         big('◧', '左半分', '左側に画像を置く', () => void files.backgroundImage('left')),
@@ -177,8 +201,8 @@ function panels(): Record<string, () => Node[]> {
     ],
     デザイン: () => [
       group('全体',
-        h('label', {}, 'テーマ', select('テーマ', theme, [['default', 'Default'], ['gaia', 'Gaia'], ['uncover', 'Uncover']], (v) => setHead('theme', v))),
-        h('label', {}, '比率', select('スライドの比率', getGlobal(store.text, 'size') || '16:9', [['16:9', '16:9'], ['4:3', '4:3']], (v) => setHead('size', v === '16:9' ? '' : v))),
+        h('label', {}, 'テーマ', select('テーマ', theme, THEMES, (v) => setHead('theme', v))),
+        h('label', {}, '比率', select('スライドの比率', getGlobal(store.text, 'size') || '16:9', RATIOS, (v) => setHead('size', v === '16:9' ? '' : v))),
         h('label', {}, h('input', { type: 'checkbox', checked: getGlobal(store.text, 'paginate') === 'true', onchange: (e: Event) => setHead('paginate', (e.target as HTMLInputElement).checked ? 'true' : '') }), 'ページ番号')),
       group('ヘッダーとフッター',
         text('ヘッダー', getGlobal(store.text, 'header'), (v) => setHead('header', v)),
@@ -194,6 +218,7 @@ function panels(): Record<string, () => Node[]> {
         big('▷', '現在から', 'このスライドから (Shift+F5)', () => void start(store.current))),
     ],
   }
+  all.設定 = settingsPanel
   if (obj) {
     const num = (label: string, key: string) =>
       h('label', {}, label, h('input', {
@@ -248,7 +273,7 @@ export function render() {
   // Skip rebuilding while nothing shown has changed, so inputs keep focus.
   const key = JSON.stringify([
     tab, s && [s.kind, s.raw, !!s.placeholder], canvas.objectStyle(), canvas.state.selected, store.deck.width,
-    ...['theme', 'size', 'paginate', 'header', 'footer'].map((k) => getGlobal(store.text, k)), getDirective(slide, 'class'), files.docName(), store.modified,
+    ...['theme', 'size', 'paginate', 'header', 'footer'].map((k) => getGlobal(store.text, k)), getDirective(slide, 'class'), files.docName(), store.modified, settings,
   ])
   if (key === last) return
   last = key

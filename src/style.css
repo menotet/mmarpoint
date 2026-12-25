@@ -33,6 +33,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 .group input[type="number"] { width: 68px; }
 .group input[type="text"] { width: 140px; }
 .group label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.group label + label { margin-left: 12px; }
 .group label input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .swatch::after { content: ""; display: block; height: 4px; margin-top: 1px; background: var(--swatch, linear-gradient(90deg, #d13438, #f0a23b, #1f6f78)); border-radius: 1px; }
 :is(button, select, input, textarea, #thumbs):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -78,13 +79,16 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #canvas .mm-object { cursor: move; }
 #canvas .mm-object [data-mm-e]:hover:not([contenteditable]) { outline: none; cursor: move; }
 #canvas a { pointer-events: none; }
+#canvas [data-mm-tex] { cursor: pointer; border-radius: 4px; }
+#canvas [data-mm-tex]:hover { background: #1f6f7822; box-shadow: 0 0 0 4px #1f6f7822; }
+#canvas .mm-object [data-mm-tex] { cursor: move; }
 .selbox { position: absolute; border: 2px solid var(--warm); }
 .handle { position: absolute; width: 11px; height: 11px; background: #fff; border: 2px solid var(--warm); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: auto; touch-action: none; }
 .guide { position: absolute; background: #e0457b; }
 #notes-bar { border-top: 1px solid var(--line); background: #fff; }
 #notes { display: block; width: 100%; border: 0; resize: vertical; min-height: 34px; max-height: 40vh; padding: 8px 14px; font: inherit; color: inherit; }
 #code { width: 32%; min-width: 0; background: #fff; overflow: hidden; }
-#code .cm-editor { height: 100%; font-size: 13px; outline: none; }
+#code .cm-editor { height: 100%; font-size: var(--code-size, 13px); outline: none; }
 #code .cm-scroller { font-family: "Cascadia Code", Consolas, "BIZ UDGothic", "MS Gothic", monospace; line-height: 1.65; }
 #code .cm-gutters { background: var(--chrome); border-right-color: var(--line); color: #93a19f; }
 #code .cm-line.mm-current { background: #eef6f6; }
@@ -131,3 +135,32 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 .thumb.drop-in > .marpit { outline: 4px solid var(--warm); }
 body.reordering, body.reordering * { cursor: grabbing !important; }
 @media print { #ghost { display: none !important; } }
+
+/* Formula editor */
+.modal.math { width: min(820px, 94vw); padding: 16px 20px; }
+.math h2 { margin: 0 0 10px; font-size: 16px; }
+.math .cats { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.math .cats button { border: 0; border-radius: 5px 5px 0 0; padding: 6px 12px; }
+.math .cats button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.math .keys { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; height: 142px; overflow-y: auto; }
+.math .keys button { min-width: 44px; height: 42px; padding: 3px 9px; display: grid; place-items: center; font-size: 15px; }
+.math .keys button:hover { background: var(--accent-soft); border-color: var(--accent); }
+.math .keys button.named { grid-auto-flow: column; gap: 9px; font-size: 13px; }
+.math .keys p { margin: 0; }
+.math .keys svg { max-width: 190px; max-height: 32px !important; width: auto !important; }
+.math label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 3px; }
+.math math-field { display: block; width: 100%; min-height: 62px; padding: 8px 12px; font-size: 25px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.math math-field:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+.math math-field::part(virtual-keyboard-toggle), .math math-field::part(menu-toggle) { display: none; }
+.math textarea { display: block; width: 100%; height: 56px; resize: vertical; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: 13px/1.5 "Cascadia Code", Consolas, monospace; color: inherit; }
+.math .preview { min-height: 74px; max-height: 24vh; overflow: auto; display: grid; place-items: center; border: 1px dashed var(--line); border-radius: 6px; padding: 8px; font-size: 24px; }
+.math .preview p { margin: 0; }
+.math .preview.error { border-color: var(--danger); }
+.math .note { min-height: 18px; margin: 4px 0 8px; font-size: 12px; color: var(--muted); }
+.math .note.error { color: var(--danger); }
+.math footer { align-items: center; }
+.math footer .where { margin-right: auto; display: flex; gap: 14px; }
+.math footer .where input { width: auto; margin: 0; }
+.math footer .where label { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 13px; color: inherit; }
+.math button:disabled { opacity: .4; cursor: default; }
+.math button.danger { color: var(--danger); }

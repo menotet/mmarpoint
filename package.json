@@ -21,7 +21,8 @@
     "@codemirror/view": "^6.44.5",
     "@marp-team/marp-core": "^4.4.0",
     "@tauri-apps/api": "^2.13.0",
-    "codemirror": "^6.0.2"
+    "codemirror": "^6.0.2",
+    "mathlive": "^0.111.4"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",

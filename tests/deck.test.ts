@@ -194,3 +194,29 @@ test('moving to another slide keeps colours', () => {
   expect(d.getRules(d.slideSource(next, 1))['fg-f00']).toEqual({ color: '#f00' })
   expect(next.slides[1].notes).toEqual(['memo'])
 })
+
+test('formulas', () => {
+  expect(d.displayMath(' a\n\nb ')).toBe('$$\na\nb\n$$')
+  expect(d.spliceMath('x ', '|a|\n+ \\|b\\|', '2')).toBe('x $\\vert a\\vert + \\Vert b\\Vert$ 2')
+  expect(d.spliceMath('x', ' ', 'y')).toBe('xy')
+  const source = '`$x$` \\$x$ $x$ and $y$ $x$'
+  expect(d.findMath(source, ['x'])).toEqual([11, 14])
+  expect(source.slice(...d.findMath(source, ['x', 'y', 'x'])!)).toBe('$x$')
+  expect(d.findMath(source, ['x', 'y', 'x'])).toEqual([source.length - 3, source.length])
+  expect(d.findMath(source, ['z'])).toBeNull()
+  // The cell keeps its formula, and the table its columns.
+  expect(r.render(`| a | b |\n|---|---|\n| ${d.inlineMath('|x|')} | 2 |`).slides[0].html.match(/<td/g)).toHaveLength(2)
+  const html = r.render('t $a<b$\n\n$$\nx\n$$\n\n- i\n\n  $$\n  y\n  $$').slides[0].html
+  expect(html).toContain('data-mm-tex="a&lt;b"')
+  expect(html).toContain('data-mm-tex="x" data-mm-b="1"')
+  expect(html).not.toContain('undefined')
+})
+
+test('formula preview reports errors', () => {
+  for (const head of ['', '---\nmath: katex\n---\n']) {
+    expect(r.math('\\frac{1}{2}', true, head).error).toBe(false)
+    expect(r.math('\\frac{1}{', true, head).error).toBe(true)
+    expect(r.math('\\nosuch', false, head).error).toBe(true)
+    expect(r.math('\\color{red}x', false, head).error).toBe(false)
+  }
+})

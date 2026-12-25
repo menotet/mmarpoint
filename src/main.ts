@@ -4,8 +4,10 @@ import * as canvas from './canvas'
 import { setNotes } from './deck'
 import * as files from './files'
 import { start } from './present'
+import { openMathEditor } from './math'
 import * as reorder from './reorder'
 import * as ribbon from './ribbon'
+import { newDeckSource, onSettings, settings } from './settings'
 import { store } from './store'
 import * as thumbs from './thumbs'
 
@@ -26,7 +28,7 @@ function hint() {
   $('hint').textContent = !s
     ? canvas.state.selected
       ? 'ドラッグで移動、ダブルクリックで文字を編集'
-      : 'クリックで文字を編集、左の ⠿ をドラッグで並べ替え、余白をダブルクリックでテキストを追加'
+      : 'クリックで文字や数式を編集、左の ⠿ をドラッグで並べ替え、余白をダブルクリックでテキストを追加'
     : s.raw && s.kind !== 'code'
       ? 'この部分は Markdown のまま編集します'
       : s.kind === 'cell'
@@ -36,6 +38,8 @@ function hint() {
           : ''
 }
 
+canvas.mathEditor.open = (target) => void openMathEditor(target)
+
 store.onRender = () => {
   reorder.hide()
   canvas.render()
@@ -43,6 +47,7 @@ store.onRender = () => {
   refreshSlide()
   files.updateTitle()
   files.keepDraft()
+  files.scheduleAutosave()
 }
 store.onSelect = () => {
   if (canvas.state.session) canvas.finish()
@@ -74,6 +79,7 @@ const ctrlKeys: Record<string, (e: KeyboardEvent) => unknown> = {
   o: () => files.open(),
   n: () => files.newDeck(),
   m: () => ribbon.newSlide(),
+  e: () => openMathEditor(canvas.newMath()),
 }
 const editKeys: Record<string, () => unknown> = {
   b: () => canvas.format('bold'),
@@ -161,7 +167,22 @@ document.querySelectorAll<HTMLElement>('.split').forEach((bar) => {
   })
 })
 
-store.init($('code'), files.NEW_DECK)
+function applySettings() {
+  $('code').hidden = !settings.showCode
+  document.querySelector<HTMLElement>('.split[data-for="code"]')!.hidden = !settings.showCode
+  $('notes-bar').hidden = !settings.showNotes
+  $('code').style.setProperty('--code-size', `${settings.codeSize}px`)
+}
+applySettings()
+onSettings(() => {
+  applySettings()
+  store.view.requestMeasure()
+  reorder.hide()
+  files.scheduleAutosave()
+  ribbon.render()
+})
+
+store.init($('code'), newDeckSource())
 files.updateTitle()
 hint()
 void files.startup()
