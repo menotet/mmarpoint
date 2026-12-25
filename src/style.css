@@ -77,12 +77,15 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 #canvas [data-mm-empty]:not([contenteditable])::before { content: "クリックして入力"; opacity: .38; font-weight: 400; }
 #canvas :is(td, th)[data-mm-empty]:not([contenteditable])::before { content: "\200b"; }
 #canvas .mm-object { cursor: move; }
-#canvas .mm-object [data-mm-e]:hover:not([contenteditable]) { outline: none; cursor: move; }
+#canvas .mm-locked { cursor: default; }
+#canvas .mm-locked:hover { outline: 1px dashed #1f6f7855; }
+#canvas p[data-mm-b] > img:not(.emoji):only-of-type { cursor: move; }
+#canvas .mm-object:not(.mm-locked) > [data-mm-e]:hover:not([contenteditable]), #canvas .mm-object:not(.mm-locked) > :not(.mm-object) [data-mm-e]:hover:not([contenteditable]) { outline: none; cursor: move; }
 #canvas a { pointer-events: none; }
 #canvas [data-mm-tex] { cursor: pointer; border-radius: 4px; }
 #canvas [data-mm-tex]:hover { background: #1f6f7822; box-shadow: 0 0 0 4px #1f6f7822; }
 #canvas .mm-object [data-mm-tex] { cursor: move; }
-.selbox { position: absolute; border: 2px solid var(--warm); }
+.selbox { position: absolute; outline: 2px solid var(--warm); outline-offset: 1px; }
 .handle { position: absolute; width: 11px; height: 11px; background: #fff; border: 2px solid var(--warm); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: auto; touch-action: none; }
 .guide { position: absolute; background: #e0457b; }
 #notes-bar { border-top: 1px solid var(--line); background: #fff; }

@@ -121,6 +121,7 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
     let block: [number, number] = [0, 0]
     let row = { line: -1, cell: 0 }
     let bodyLine = 0
+    let open: number[] = []
 
     const add = (from: number, to: number, kind: EditKind) => {
       slide!.edits.push({ from, to, kind, block })
@@ -146,6 +147,7 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
         slide = { sep, from: n === 0 ? 0 : explicit ? (starts[line + 1] ?? src.length) : sep, edits: [], items: [], blocks: [], group: 0 }
         collected.slides.push(slide)
         base = t.level + 1
+        open = [0]
         continue
       }
       if (!slide) continue
@@ -156,12 +158,14 @@ function sourceMapPlugin(md: any, out: { current: Collected }) {
       }
 
       if (t.level === base && t.map && t.nesting >= 0 && !/^marpit_(comment|style)/.test(t.type)) {
-        if (t.type === 'html_block' && /<\/?div\b/.test(t.content)) slide.group++
+        if (t.type === 'html_block' && /<\/?div\b/.test(t.content)) {
+          for (const [, end] of t.content.matchAll(/<(\/?)div\b/g)) end ? open.length > 1 && open.pop() : open.push(++slide.group)
+        }
         else if (!/^\s*<img class="mp/.test(t.content)) {
           const id = String(slide.blocks.length)
           if (t.type === 'marp_math_block') t.meta = { ...t.meta, mmBlock: id }
           else t.attrSet('data-mm-b', id)
-          slide.blocks.push({ from: block[0], to: block[1], level: t.type === 'heading_open' ? +t.tag[1] : 0, group: slide.group })
+          slide.blocks.push({ from: block[0], to: block[1], level: t.type === 'heading_open' ? +t.tag[1] : 0, group: open.at(-1)! })
         }
       }
       if (t.type === 'list_item_open' && ITEM.test(lineAt(t.map[0])) && !slide.items.some(([a]) => a === starts[t.map[0]])) {
@@ -434,6 +438,22 @@ export interface SlideObject {
   /** Range within the slide source. */
   from: number
   to: number
+  /** Columns are locked: they stay put while their content is edited. */
+  locked: boolean
+  /** The space it keeps in the text, when it was moved out of there. */
+  slot?: [number, number]
+}
+
+/** End of the `<div>` whose opening tag ends at `at`, or -1. */
+function divEnd(text: string, at: number): number {
+  const tags = /<(\/?)div\b[^>]*>/g
+  tags.lastIndex = at
+  let depth = 1
+  for (let m = tags.exec(text); m; m = tags.exec(text)) {
+    depth += m[1] ? -1 : 1
+    if (!depth) return m.index + m[0].length
+  }
+  return -1
 }
 
 export function getObjects(slide: string): SlideObject[] {
@@ -444,16 +464,12 @@ export function getObjects(slide: string): SlideObject[] {
     if (!open) continue
     let to = open.index + open[0].length
     if (open[1] === 'div') {
-      const tags = /<(\/?)div\b[^>]*>/g
-      tags.lastIndex = to
-      let depth = 1
-      for (let m = tags.exec(slide); m && depth; m = tags.exec(slide)) {
-        depth += m[1] ? -1 : 1
-        to = m.index + m[0].length
-      }
-      if (depth) continue
+      to = divEnd(slide, to)
+      if (to < 0) continue
     }
-    objects.push({ cls, tag: open[1] as 'div' | 'img', style, from: open.index, to })
+    const wrap = /<div class="slot\d+">\s*$/.exec(slide.slice(0, open.index))
+    const slot: [number, number] | undefined = wrap ? [wrap.index, divEnd(slide, wrap.index + wrap[0].length)] : undefined
+    objects.push({ cls, tag: open[1] as 'div' | 'img', style, from: open.index, to, locked: /\bclass="[^"]*\bcol\b/.test(open[0]), slot })
   }
   return objects.sort((a, b) => a.from - b.from)
 }
@@ -473,24 +489,66 @@ export function appendContent(slide: string, content: string): string {
   return [before, content, after].filter(Boolean).join('\n\n')
 }
 
+/** Earlier versions reset margins for every box at once, which also shifted columns. */
+const OLD_RESET = 'section > div > :only-child { margin: 0; }\n'
 /** Themes give paragraphs margins that would push text off-centre in a box. */
-const BOX_RESET = 'section > div > :only-child { margin: 0; }\n'
+const boxReset = (cls: string) => `.${cls} > :only-child { margin: 0; }\n`
 
-export function addObject(slide: string, style: Style, content: string | { src: string }): { slide: string; cls: string } {
+/** A new object's tag and rules, with the tag placed by `place`. */
+function putObject(slide: string, style: Style, content: string | { src: string }, place: (html: string, cls: string) => string) {
   const cls = freeClass(slide)
-  const html = typeof content === 'string' ? `<div class="${cls}">\n\n${content}\n\n</div>` : `<img class="${cls}" src="${content.src}">`
-  let next = setRule(appendContent(slide, html), cls, { position: 'absolute', ...style })
-  if (typeof content === 'string' && !next.includes(BOX_RESET)) next = next.replace(/<style scoped>\n?/, (m) => `${m.trimEnd()}\n${BOX_RESET}`)
+  const isText = typeof content === 'string'
+  const html = isText ? `<div class="${cls}">\n\n${content}\n\n</div>` : `<img class="${cls}" src="${content.src.replace(/"/g, '&quot;')}">`
+  let next = setRule(place(html, cls), cls, { position: 'absolute', ...style })
+  if (isText) next = next.replace(ruleRe(cls), (rule) => rule + boxReset(cls))
   return { cls, slide: next }
+}
+
+export const addObject = (slide: string, style: Style, content: string | { src: string }) =>
+  putObject(slide, style, content, (html) => appendContent(slide, html))
+
+/**
+ * Free a block from the text without disturbing anything else: it becomes an
+ * object, and a slot of the same height stays in its place. The Markdown order
+ * does not change.
+ */
+export function detach(slide: string, [from, to]: [number, number], style: Style, slot: Style, size: Style) {
+  const source = slide.slice(from, to)
+  // A plain image becomes an image object, which can be resized.
+  const image = /^!\[((?:\s*(?:w|h|width|height):[^\s\]]+)*)\s*\]\((?:<([^>]+)>|([^\s)]+))\)$/.exec(source.trim())
+  const result = putObject(slide, image ? { ...style, ...size } : style, image ? { src: image[2] ?? image[3] } : source, (html, cls) => {
+    const wrapped = `<div class="slot${cls.slice(2)}">\n\n${html}\n\n</div>`
+    return `${slide.slice(0, from)}${/(?:^|\n)[ \t]*\n$|^$/.test(slide.slice(0, from)) ? '' : '\n'}${wrapped}${/^\n[ \t]*\S/.test(slide.slice(to)) ? '\n' : ''}${slide.slice(to)}`
+  })
+  return { ...result, slide: setRule(result.slide, `slot${result.cls.slice(2)}`, slot) }
+}
+
+/** Put a detached object back into the text. */
+export function reattach(slide: string, cls: string): string {
+  const o = getObjects(slide).find((x) => x.cls === cls)
+  if (!o?.slot) return slide
+  const content = objectContent(slide, o)
+  const px = (v?: string) => (v?.endsWith('px') ? parseFloat(v) : 0)
+  const source = typeof content === 'string' ? content : `![w:${px(o.style.width)} h:${px(o.style.height)}](<${content.src}>)`
+  return dropRules(slide.slice(0, o.slot[0]) + source + slide.slice(o.slot[1]), cls)
+}
+
+function dropRules(slide: string, cls: string): string {
+  return setRule(setRule(trimLines(slide.replace(boxReset(cls), '')), cls, null), `slot${cls.slice(2)}`, null)
+}
+
+/** Lock an object in place (as columns are), or release it. */
+export function setLocked(slide: string, cls: string, locked: boolean): string {
+  return slide.replace(new RegExp(`^(<(?:div|img) class="${cls})(?: col)?"`, 'm'), (_, tag) => `${tag}${locked ? ' col' : ''}"`)
 }
 
 export function removeObject(slide: string, cls: string): string {
   const o = getObjects(slide).find((x) => x.cls === cls)
   if (!o) return slide
-  const cut = `${trimLines(slide.slice(0, o.from))}\n\n${trimLines(slide.slice(o.to))}`
-  const next = setRule(trimLines(cut), cls, null)
+  const [from, to] = o.slot ?? [o.from, o.to]
+  const next = dropRules(`${trimLines(slide.slice(0, from))}\n\n${trimLines(slide.slice(to))}`, cls)
   if (getObjects(next).some((x) => x.tag === 'div')) return next
-  return trimLines(next.replace(BOX_RESET, '').replace(/<style scoped>\s*<\/style>/, ''))
+  return trimLines(next.replace(OLD_RESET, '').replace(/<style scoped>\s*<\/style>/, ''))
 }
 
 /** Source of an object without its wrapper, for copy and duplicate. */
@@ -504,6 +562,12 @@ export function objectContent(slide: string, o: SlideObject): string | { src: st
 export function reorderObject(slide: string, cls: string, front: boolean): string {
   const all = getObjects(slide)
   const o = all.find((x) => x.cls === cls)
+  // Slots keep their place in the text, so stacking is set by style instead.
+  if (o && all.some((x) => x.slot || x.style['z-index'])) {
+    const z = (x: SlideObject) => parseInt(x.style['z-index']) || 0
+    if (front) return setRule(slide, cls, { ...o.style, 'z-index': String(Math.max(...all.map(z)) + 1) })
+    return all.reduce((s, x) => setRule(s, x.cls, { ...x.style, 'z-index': x === o ? '0' : String(z(x) + 1) }), slide)
+  }
   const other = front ? all.at(-1) : all[0]
   if (!o || !other || other === o) return slide
   const html = slide.slice(o.from, o.to)
@@ -577,9 +641,13 @@ export function moveBlock(text: string, [a, b]: [number, number], at: number): s
 /** Last block moving along with block `i`: a heading takes everything below it. */
 export function sectionEnd(blocks: Block[], i: number): number {
   const { level, group } = blocks[i]
-  let j = i
-  while (level && blocks[j + 1]?.group === group && !(blocks[j + 1].level && blocks[j + 1].level <= level)) j++
-  return j
+  let end = i
+  for (let j = i + 1; level && j < blocks.length; j++) {
+    if (blocks[j].group !== group) continue // inside a box between them
+    if (blocks[j].level && blocks[j].level <= level) break
+    end = j
+  }
+  return end
 }
 
 /** Whether content of `level` fits before `blocks[gap]` of a container without changing what belongs to which heading. */
@@ -705,11 +773,27 @@ export function moveToSlide(deck: Deck, from: number, range: [number, number], i
     const next = [...parts]
     const src = parts[from]
     const raw = src.slice(...local)
-    const body = isItem ? fitItem(raw, (lastBullet(flowOf(parts[to])[0]) || ITEM.exec(raw)![2]) + ' ') : raw
+    let body = isItem ? fitItem(raw, (lastBullet(flowOf(parts[to])[0]) || ITEM.exec(raw)![2]) + ' ') : raw
     next[from] = isItem ? renumber(cutLines(src, local)) : cutBlock(src, local)
-    let dest = insertFlow(parts[to], body, isItem)
-    // Colours and sizes are scoped to a slide, so their rules move along.
+    // Styles are scoped to a slide, so their rules move along. Boxes are renamed
+    // where the target slide already uses the name.
     const rules = getRules(src)
+    const boxes = [...new Set([...body.matchAll(/class="mp(\d+)/g)].map((m) => m[1]))]
+    const taken = new Set([...`${parts[to]}\n${src}`.matchAll(/\bmp(\d+)\b/g)].map((m) => +m[1]))
+    const names = new Map(boxes.map((n) => {
+      let k = 1
+      while (taken.has(k)) k++
+      taken.add(k)
+      return [n, String(k)]
+    }))
+    body = body.replace(/(class="(?:mp|slot))(\d+)/g, (all, pre, n) => (names.has(n) ? pre + names.get(n) : all))
+    let dest = insertFlow(parts[to], body, isItem)
+    for (const [n, k] of names) {
+      if (rules[`mp${n}`]) dest = setRule(dest, `mp${k}`, rules[`mp${n}`])
+      if (rules[`slot${n}`]) dest = setRule(dest, `slot${k}`, rules[`slot${n}`])
+      if (src.includes(boxReset(`mp${n}`))) dest = dest.replace(ruleRe(`mp${k}`), (rule) => rule + boxReset(`mp${k}`))
+      next[from] = dropRules(next[from], `mp${n}`)
+    }
     for (const [, cls] of body.matchAll(/class="((?:fg|fs)-[\w-]+)"/g))
       if (rules[cls] && !getRules(dest)[cls]) dest = setRule(dest, cls, rules[cls])
     next[to] = dest
@@ -719,7 +803,10 @@ export function moveToSlide(deck: Deck, from: number, range: [number, number], i
 
 /** Split a slide into flowing content, and positioned objects, scoped styles and notes. */
 function flowOf(slide: string): [string, string] {
-  const at = slide.search(/^(?:<div class="mp|<img class="mp|<style scoped|<!--(?!\s*_?\w+\s*:))/m)
+  // Detached blocks still belong to the text.
+  let text = slide
+  for (const { slot } of getObjects(slide)) if (slot) text = text.slice(0, slot[0]) + 'x'.repeat(slot[1] - slot[0]) + text.slice(slot[1])
+  const at = text.search(/^(?:<div class="mp|<img class="mp|<style scoped|<!--(?!\s*_?\w+\s*:))/m)
   return at < 0 ? [slide.trimEnd(), ''] : [slide.slice(0, at).trimEnd(), slide.slice(at)]
 }
 

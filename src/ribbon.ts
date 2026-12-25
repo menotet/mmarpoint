@@ -62,7 +62,7 @@ function layouts(): [string, string, () => string][] {
     ['タイトル', '<rect x="20" y="20" width="60" height="7"/><rect x="30" y="32" width="40" height="4"/>', () => '<!-- _class: lead -->\n\n# \n\n## '],
     ['タイトルと本文', '<rect x="8" y="7" width="50" height="6"/><rect x="8" y="20" width="80" height="3"/><rect x="8" y="28" width="70" height="3"/><rect x="8" y="36" width="74" height="3"/>', () => '# \n\n- '],
     ['2 段組み', '<rect x="8" y="7" width="50" height="6"/><rect x="8" y="19" width="38" height="28"/><rect x="54" y="19" width="38" height="28"/>',
-      () => `# \n\n<div class="mp1">\n\n- \n\n</div>\n\n<div class="mp2">\n\n- \n\n</div>\n\n<style scoped>\nsection { align-content: start; justify-content: flex-start; }\n${box('mp1', 80, 200, column, H - 270)}${box('mp2', 120 + column, 200, column, H - 270)}</style>`],
+      () => `# \n\n<div class="mp1 col">\n\n- \n\n</div>\n\n<div class="mp2 col">\n\n- \n\n</div>\n\n<style scoped>\nsection { align-content: start; justify-content: flex-start; }\n${box('mp1', 80, 200, column, H - 270)}${box('mp2', 120 + column, 200, column, H - 270)}</style>`],
     ['タイトルのみ', '<rect x="8" y="7" width="50" height="6"/>', () => '# \n\n<style scoped>\nsection { align-content: start; justify-content: flex-start; }\n</style>'],
     ['表', '<rect x="8" y="7" width="50" height="6"/><path d="M8 20h84v26H8zM8 28h84M8 37h84M36 20v26M64 20v26" fill="none" stroke="#1f6f78"/>', () => `# \n\n${TABLE}`],
     ['白紙', '', () => ''],
@@ -228,6 +228,7 @@ function panels(): Record<string, () => Node[]> {
           canvas.patchObject({ [key]: v && `${v}px` })
         },
       }))
+    const info = canvas.objectState()
     all.オブジェクト = () => [
       group('塗りと線',
         color('塗り', '塗りつぶし', 'なし', (c) => canvas.patchObject({ background: c })),
@@ -239,7 +240,10 @@ function panels(): Record<string, () => Node[]> {
         btn('中央', '中央揃え', () => canvas.patchObject({ 'text-align': 'center' })),
         btn('右', '右揃え', () => canvas.patchObject({ 'text-align': 'right' }))),
       group('位置とサイズ', num('X', 'left'), num('Y', 'top'), num('幅', 'width'), num('高さ', 'height')),
-      group('整列',
+      group('配置',
+        btn(info?.locked ? '固定を解除' : '固定', '段のように、ドラッグで動かない枠にする', canvas.toggleLock, info?.tag === 'img'),
+        btn('文中に戻す', '元の場所の本文に戻す', canvas.returnToText, !info?.slot)),
+      group('重なりと編集',
         btn('前面へ', '最前面へ移動', () => canvas.editObjectSource((t, c) => reorderObject(t, c, true))),
         btn('背面へ', '最背面へ移動', () => canvas.editObjectSource((t, c) => reorderObject(t, c, false))),
         btn('複製', '複製 (Ctrl+D)', () => canvas.copyObject() && canvas.pasteObject()),
@@ -272,7 +276,7 @@ export function render() {
   const slide = store.slideText
   // Skip rebuilding while nothing shown has changed, so inputs keep focus.
   const key = JSON.stringify([
-    tab, s && [s.kind, s.raw, !!s.placeholder], canvas.objectStyle(), canvas.state.selected, store.deck.width,
+    tab, s && [s.kind, s.raw, !!s.placeholder], canvas.objectStyle(), canvas.state.selected, canvas.objectState()?.locked, store.deck.width,
     ...['theme', 'size', 'paginate', 'header', 'footer'].map((k) => getGlobal(store.text, k)), getDirective(slide, 'class'), files.docName(), store.modified, settings,
   ])
   if (key === last) return

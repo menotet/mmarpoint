@@ -1,5 +1,5 @@
 // The slide canvas: inline text editing and free-positioned objects.
-import { addObject, displayMath, findMath, insertFlow, cutBlock, spliceMath, getObjects, getRules, objectContent, removeObject, replaceSlide, setMarker, setRule, slideSource, editTable, type Deck, type EditKind, type Style } from './deck'
+import { addObject, displayMath, findMath, insertFlow, cutBlock, spliceMath, getObjects, getRules, objectContent, removeObject, replaceSlide, setMarker, setRule, slideSource, editTable, detach, reattach, setLocked, type Deck, type EditKind, type Style } from './deck'
 import { toMarkdown, toPlain, toggleMark } from './inline'
 import { settings } from './settings'
 import { renderer, store } from './store'
@@ -75,7 +75,7 @@ export function render(force = false) {
     shown = html
   }
   if (!session && !dragging) {
-    for (const o of getObjects(store.slideText)) objectEl(o.cls)?.classList.add('mm-object')
+    for (const o of getObjects(store.slideText)) objectEl(o.cls)?.classList.add('mm-object', ...(o.locked ? ['mm-locked'] : []))
     if (selected && !objectEl(selected)) selected = null
   }
   layout()
@@ -111,6 +111,14 @@ function boxOf(el: Element): Box {
   return { x: (r.x - s.x) / k, y: (r.y - s.y) / k, w: r.width / k, h: r.height / k }
 }
 
+/** Where an object's left/top count from: the box it is in, or the slide. */
+function originOf(el: Element): { x: number; y: number } {
+  const parent = el.parentElement?.closest('.mm-object')
+  if (!parent) return { x: 0, y: 0 }
+  const b = boxOf(parent)
+  return { x: b.x + parent.clientLeft, y: b.y + parent.clientTop }
+}
+
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 function drawSelection(guides: { x?: number; y?: number } = {}) {
@@ -124,7 +132,10 @@ function drawSelection(guides: { x?: number; y?: number } = {}) {
   const box = overlay.appendChild(document.createElement('div'))
   box.className = 'selbox'
   Object.assign(box.style, { left: `${r.x - b.x}px`, top: `${r.y - b.y}px`, width: `${r.width}px`, height: `${r.height}px` })
-  for (const h of HANDLES) {
+  // On small objects a full set would cover the content.
+  const small = r.height < 40 || r.width < 40
+  const handles = !small ? HANDLES : el.tagName === 'IMG' ? ['se'] : r.height < 40 ? ['w', 'e'] : ['n', 's']
+  for (const h of handles) {
     const d = box.appendChild(document.createElement('div'))
     d.className = 'handle'
     d.dataset.h = h
@@ -457,6 +468,7 @@ canvas.addEventListener('paste', (e) => {
     if (l) document.execCommand('insertText', false, l)
   })
 })
+canvas.addEventListener('dragstart', (e) => e.preventDefault())
 canvas.addEventListener('drop', (e) => e.preventDefault())
 
 // ---- Formulas ------------------------------------------------------------
@@ -650,7 +662,12 @@ export function deleteObject() {
 export function copyObject() {
   const src = store.slideText
   const o = getObjects(src).find((x) => x.cls === selected)
-  if (o) clipboard = { style: o.style, content: objectContent(src, o) }
+  const el = o && objectEl(o.cls)
+  if (o && el) {
+    // Pasted onto the slide itself, so count from there.
+    const b = boxOf(el)
+    clipboard = { style: { ...o.style, left: px(b.x), top: px(b.y) }, content: objectContent(src, o) }
+  }
   return !!o
 }
 
@@ -679,24 +696,84 @@ function editObject(cls: string, x?: number, y?: number) {
   beginParagraph((p) => el.append(p), store.slideBase + o.from + open)
 }
 
+/** Free the block shown by `el` from the text, leaving everything else in place. */
+function free(el: HTMLElement, range: [number, number]): string {
+  const b = boxOf(el)
+  const css = getComputedStyle(el)
+  // Shrink to the text, so the box is easy to place; auto-scaled content needs its width.
+  let w = b.w
+  const scaled = '[data-auto-scaling], marp-auto-scaling, [display="true"]'
+  const fixed = el.matches(scaled) || !!el.querySelector(scaled)
+  if (!fixed) {
+    const { width, maxWidth } = el.style
+    Object.assign(el.style, { width: 'max-content', maxWidth: `${b.w}px` })
+    w = boxOf(el).w
+    Object.assign(el.style, { width, maxWidth })
+  }
+  const spare = b.w - w
+  const x = b.x + (css.textAlign === 'center' ? spare / 2 : /^(right|end)$/.test(css.textAlign) ? spare : 0)
+  const from = originOf(el)
+  const img = el.querySelector('img:not(.emoji)')
+  const size = img ? boxOf(img) : b
+  const base = store.slideBase
+  const { slide, cls } = detach(store.slideText, [range[0] - base, range[1] - base], {
+    'box-sizing': 'border-box', left: px(x - from.x), top: px(b.y - from.y),
+    ...(fixed ? { width: `${Math.ceil(b.w)}px` } : { width: 'max-content', 'max-width': `${Math.ceil(b.w)}px` }),
+  }, {
+    // Height and margins of the original, so the neighbours stay where they are.
+    height: `${+b.h.toFixed(1)}px`, margin: `${css.marginTop} 0 ${css.marginBottom}`, 'flex-shrink': '0',
+  }, { width: px(size.w), height: px(size.h), 'max-width': 'none' })
+  store.editSlide(() => slide)
+  store.fresh()
+  render(true)
+  return cls
+}
+
 /** Turn the block being edited into a free-positioned box at the same place. */
 export function detachBlock() {
   const s = session
   if (!s || s.kind === 'cell') return
-  const e = store.fresh().slides[store.current].edits.find((x) => x.from === s.from)
-  if (!e || getObjects(store.slideText).some((o) => objectEl(o.cls)?.contains(s.el))) return
-  let el: HTMLElement = s.el
-  while (el.parentElement && el.parentElement !== content()) el = el.parentElement
-  const b = boxOf(el)
-  const [from, to] = e.block
+  const id = s.el.closest<HTMLElement>('[data-mm-b]')?.dataset.mmB
   finish()
-  const base = store.slideBase
-  const src = store.slideText
-  const body = src.slice(from - base, to - base)
-  store.editSlide(() => addObject(`${src.slice(0, from - base)}${src.slice(to - base)}`.replace(/\n{3,}/g, '\n\n').trim(), { left: px(b.x), top: px(b.y), width: px(b.w), 'box-sizing': 'border-box' }, body).slide)
-  store.fresh()
-  render()
-  selectObject(getObjects(store.slideText).at(-1)?.cls ?? null)
+  const el = id === undefined ? null : canvas.querySelector<HTMLElement>(`[data-mm-b="${id}"]`)
+  const b = el && store.fresh().slides[store.current].blocks[+id!]
+  if (el && b) selectObject(free(el, [b.from, b.to]))
+}
+
+/** Drag a block out of the text to anywhere. A press without movement is a click. */
+export function dragOut(e: PointerEvent, el: HTMLElement, range: [number, number], click = () => {}) {
+  const stop = () => {
+    removeEventListener('pointermove', move)
+    removeEventListener('pointerup', up)
+    removeEventListener('pointercancel', stop)
+  }
+  const up = () => {
+    stop()
+    click()
+  }
+  const move = (ev: PointerEvent) => {
+    if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return
+    stop()
+    const cls = free(el, range)
+    selectObject(cls)
+    drag(e, cls, '', true)
+  }
+  addEventListener('pointermove', move)
+  addEventListener('pointerup', up)
+  addEventListener('pointercancel', stop)
+}
+
+/** Return the selected object to the text it came from. */
+export function returnToText() {
+  editObjectSource(reattach)
+  selectObject(null)
+}
+
+export const objectState = () => (selected ? (getObjects(store.slideText).find((o) => o.cls === selected) ?? null) : null)
+
+export function toggleLock() {
+  const o = objectState()
+  if (o) editObjectSource((s, cls) => setLocked(s, cls, !o.locked))
 }
 
 // ---- Pointer ------------------------------------------------------------
@@ -729,12 +806,22 @@ viewport.addEventListener('pointerdown', (e) => {
   swallow = true
   const target = document.elementFromPoint(e.clientX, e.clientY)
   if (!target || !canvas.contains(target)) return selectObject(null)
-  const obj = target.closest('.mm-object')
-  if (obj) {
+  // Images in the text are dragged directly; a click edits as before.
+  const holder = target.tagName === 'IMG' ? target.closest<HTMLElement>('p[data-mm-b]') : null
+  const outer = target.closest('.mm-object')
+  if (holder && (!outer || outer.classList.contains('mm-locked')) && !holder.textContent?.trim() && holder.querySelectorAll('img').length === 1 && !target.classList.contains('emoji')) {
+    const b = store.fresh().slides[store.current].blocks[+holder.dataset.mmB!]
+    selectObject(null)
+    return dragOut(e, holder, [b.from, b.to], () => begin(holder))
+  }
+  const obj = outer
+  // In a column, text is edited at once and the column stays; its empty area selects it.
+  const inColumn = !!obj?.classList.contains('mm-locked')
+  if (obj && !(inColumn && target.closest('[data-mm-e], li, [data-mm-tex]'))) {
     const cls = getObjects(store.slideText).find((o) => obj.classList.contains(o.cls))?.cls
     if (cls) {
       selectObject(cls)
-      return drag(e, cls, '')
+      return inColumn ? undefined : drag(e, cls, '')
     }
   }
   // Beside the text of a list item still means that item.
@@ -758,7 +845,7 @@ viewport.addEventListener('dblclick', (e) => {
 
 const SNAP = 6
 
-function drag(e: PointerEvent, cls: string, handle: string) {
+function drag(e: PointerEvent, cls: string, handle: string, join = false) {
   const el = objectEl(cls)
   if (!el) return
   const deck: Deck = store.fresh()
@@ -767,6 +854,7 @@ function drag(e: PointerEvent, cls: string, handle: string) {
   const rule = getRules(src)[cls]
   const k = scaleOf()
   const start = boxOf(el)
+  const from = originOf(el)
   const area = content().getBoundingClientRect()
   const others = getObjects(src).filter((o) => o.cls !== cls).map((o) => objectEl(o.cls)).filter((o) => !!o).map((o) => boxOf(o!))
   const xs = [0, area.width / k / 2, area.width / k, ...others.flatMap((o) => [o.x, o.x + o.w / 2, o.x + o.w])]
@@ -776,15 +864,23 @@ function drag(e: PointerEvent, cls: string, handle: string) {
     for (const p of edges) for (const at of lines) if (Math.abs(at - p) < SNAP / k && (!best || Math.abs(at - p) < Math.abs(best.d))) best = { d: at - p, at }
     return best
   }
-  let moved = false
+  // Line up with the text as well.
+  for (const block of content().querySelectorAll(':scope > :not(.mm-object)')) {
+    const b = boxOf(block)
+    if (!b.h || block.contains(el)) continue
+    xs.push(b.x)
+    ys.push(b.y, b.y + b.h)
+  }
+  let moved = join
   let frame = 0
   let box = start
 
   const write = () => {
     frame = 0
-    const next: Style = { ...rule, left: px(box.x), top: px(box.y) }
+    const next: Style = { ...rule, left: px(box.x - from.x), top: px(box.y - from.y) }
     delete next.right
     delete next.bottom
+    if (handle) delete next['max-width']
     if (handle) Object.assign(next, { width: px(box.w), height: px(box.h), 'box-sizing': 'border-box' })
     // Always patch the snapshot taken at drag start, so no re-render is needed per frame.
     store.change(replaceSlide(deck, index, setRule(src, cls, next)), { join: moved })
@@ -822,9 +918,9 @@ function drag(e: PointerEvent, cls: string, handle: string) {
         else b = t + start.h * f
       }
       box = { x: l, y: t, w: r - l, h: b - t }
-      Object.assign(el.style, { width: px(box.w), height: px(box.h), boxSizing: 'border-box' })
+      Object.assign(el.style, { width: px(box.w), height: px(box.h), maxWidth: 'none', boxSizing: 'border-box' })
     }
-    Object.assign(el.style, { left: px(box.x), top: px(box.y), right: 'auto', bottom: 'auto' })
+    Object.assign(el.style, { left: px(box.x - from.x), top: px(box.y - from.y), right: 'auto', bottom: 'auto' })
     drawSelection(guides)
     frame ||= requestAnimationFrame(write)
   }
@@ -849,5 +945,6 @@ export function nudge(dx: number, dy: number, join: boolean) {
   const el = selected && objectEl(selected)
   if (!el) return
   const b = boxOf(el)
-  patchObject({ left: px(b.x + dx), top: px(b.y + dy) }, join)
+  const from = originOf(el)
+  patchObject({ left: px(b.x - from.x + dx), top: px(b.y - from.y + dy) }, join)
 }

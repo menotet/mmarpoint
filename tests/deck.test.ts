@@ -220,3 +220,45 @@ test('formula preview reports errors', () => {
     expect(r.math('\\color{red}x', false, head).error).toBe(false)
   }
 })
+
+test('detaching keeps order, structure and the other blocks', () => {
+  const t = '# A\n\npara\n\n![w:100](<図 1.png>)\n\n- l\n\n<!-- memo -->'
+  const edit = (slide: string, n: number) => {
+    const b = r.render(slide).slides[0].blocks[n]
+    return d.detach(slide, [b.from, b.to], { left: '5px' }, { height: '40px' }, { width: '100px' })
+  }
+  const one = edit(t, 1)
+  expect(one.slide).toContain('# A\n\n<div class="slot1">\n\n<div class="mp1">\n\npara\n\n</div>\n\n</div>\n\n![w:100]')
+  const two = edit(one.slide, 2)
+  expect(two.slide).toContain('<img class="mp2" src="図 1.png">')
+  const objects = d.getObjects(two.slide)
+  expect(objects.map((o) => [o.cls, !!o.slot, o.style.width])).toEqual([['mp1', true, undefined], ['mp2', true, '100px']])
+  // The text around a detached block is still one text, headed by A.
+  const { blocks } = r.render(two.slide).slides[0]
+  expect(blocks.map((b) => b.group === blocks[0].group)).toEqual([true, false, true])
+  expect(d.sectionEnd(blocks, 0)).toBe(2)
+  // New content goes to the end of the text, not into a slot.
+  expect(d.insertFlow(two.slide, 'new')).toContain('- l\n\nnew\n\n<')
+  expect(d.reattach(d.reattach(two.slide, 'mp2'), 'mp1')).toBe(t.replace('w:100', 'w:100 h:0'))
+  expect(d.removeObject(d.removeObject(two.slide, 'mp2'), 'mp1')).toBe('# A\n\n- l\n\n<!-- memo -->')
+  const back = d.reorderObject(two.slide, 'mp2', false)
+  expect(d.getObjects(back).map((o) => o.style['z-index'])).toEqual(['1', '0'])
+})
+
+test('a section with detached blocks moves to another slide with its styles', () => {
+  const a = d.detach('## S\n\np\n\nq', [6, 7], { left: '5px' }, { height: '40px' }, {}).slide
+  const deck = r.render(`# T\n\n${a}\n\n---\n\n${d.addObject('# U', { left: '1px' }, 'x').slide}`)
+  const { blocks } = deck.slides[0]
+  const next = r.render(d.moveToSlide(deck, 0, [blocks[1].from, blocks[d.sectionEnd(blocks, 1)].to], false, 1))
+  expect(d.slideSource(next, 0)).toBe('# T')
+  const objects = d.getObjects(d.slideSource(next, 1))
+  expect(objects.map((o) => [o.cls, !!o.slot, o.style.left])).toEqual([['mp2', true, '5px'], ['mp1', false, '1px']])
+  expect(d.getRules(d.slideSource(next, 1)).slot2).toEqual({ height: '40px' })
+})
+
+test('locking', () => {
+  const { slide } = d.addObject('', { left: '1px' }, 'x')
+  const locked = d.setLocked(slide, 'mp1', true)
+  expect(d.getObjects(locked)[0].locked).toBe(true)
+  expect(d.setLocked(locked, 'mp1', false)).toBe(slide)
+})

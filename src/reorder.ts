@@ -46,7 +46,8 @@ const blockEl = (i: number) => {
 /** The top-level block containing an element; a heading brings its section. */
 function blockOf(over: Element): Movable | null {
   const { blocks } = slide()
-  const i = blocks.findIndex((_, n) => blockEl(n)?.contains(over))
+  // Innermost first: a box may sit between blocks of the text around it.
+  const i = blocks.findLastIndex((_, n) => blockEl(n)?.contains(over))
   if (i < 0) return null
   const end = sectionEnd(blocks, i)
   const els = blocks.slice(i, end + 1).map((_, n) => blockEl(i + n)).filter((e) => !!e) as HTMLElement[]
@@ -78,8 +79,8 @@ function blockDrops(source: Movable, x: number, y: number): Drop[] {
   const to = (at: number) => (text: string, range: Range) => moveBlock(text, range, at)
   if (box && !near.length) {
     // An emptied box: content goes inside it.
-    const cls = [...box.classList].find((c) => c !== 'mm-object')
-    const open = new RegExp(`^<div class="${cls}">`, 'm').exec(store.slideText)
+    const cls = [...box.classList].find((c) => /^mp\d+$/.test(c))
+    const open = new RegExp(`^<div class="${cls}[ "][^>]*>`, 'm').exec(store.slideText)
     const r = box.getBoundingClientRect()
     if (!open) return []
     return [{ apply: to(store.slideBase + open.index + open[0].length), x: r.left, y: r.top + r.height / 2, w: r.width }]
@@ -207,13 +208,23 @@ function start(e: PointerEvent, source: Movable, isItem: boolean) {
   addEventListener('keydown', cancel, true)
 }
 
-function grip(source: Movable, kind: 'item' | 'block', x: number, y: number) {
+const TITLES = { item: 'ドラッグで項目を並べ替え', block: 'ドラッグでブロックを並べ替え', free: 'ドラッグで好きな位置へ移動(ほかの内容は動きません)' }
+
+function grip(source: Movable, kind: 'item' | 'block' | 'free', x: number, y: number) {
   const b = board.getBoundingClientRect()
-  const g = h('div', { className: 'grip', title: kind === 'item' ? 'ドラッグで項目を移動' : source.level ? 'ドラッグで見出しと配下の内容を移動' : 'ドラッグでブロックを移動' }, '⠿')
+  const g = h('div', { className: 'grip', title: kind === 'block' && source.level ? 'ドラッグで見出しと配下の内容を並べ替え' : TITLES[kind] }, kind === 'free' ? '✥' : '⠿')
   g.dataset.kind = kind
   g.style.left = `${x - b.x}px`
   g.style.top = `${y - b.y}px`
-  g.addEventListener('pointerdown', (e) => start(e, source, kind === 'item'))
+  g.addEventListener('pointerdown', (e) => {
+    if (kind !== 'free') return start(e, source, kind === 'item')
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const block = slide().blocks[+source.el.dataset.mmB!] ?? slide().blocks[+(source.el.querySelector<HTMLElement>('[data-mm-b]')?.dataset.mmB ?? -1)]
+    // The block alone: its place in the outline does not change.
+    if (block) canvas.dragOut(e, source.el, [block.from, block.to])
+  })
   g.addEventListener('mousedown', (e) => e.preventDefault())
   g.addEventListener('dblclick', (e) => e.stopPropagation())
   layer.append(g)
@@ -239,7 +250,11 @@ viewport.addEventListener('pointermove', (e) => {
   hovered = key
   if (block) {
     const r = block.el.getBoundingClientRect()
-    grip(block, 'block', r.left - 22, r.top + Math.min(r.height, 40) / 2 - 11)
+    const y = r.top + Math.min(r.height, 40) / 2 - 11
+    grip(block, 'block', r.left - 22, y)
+    // The only content of a loose box: drag the box itself.
+    const box = block.el.closest('.mm-object')
+    if (!box || box.classList.contains('mm-locked') || box.querySelectorAll('[data-mm-b]').length > 1) grip(block, 'free', r.left - 40, y)
   }
   if (item) {
     const at = rowOf(item.el)
