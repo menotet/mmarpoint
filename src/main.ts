@@ -9,9 +9,10 @@ import * as themes from './themes'
 import { openMathEditor } from './math'
 import * as reorder from './reorder'
 import * as ribbon from './ribbon'
-import { newDeckSource, onSettings, settings } from './settings'
+import { hooks as settingsHooks, newDeckSource, onSettings, settings } from './settings'
 import { store } from './store'
 import * as thumbs from './thumbs'
+import { toast } from './ui'
 
 browser() // Marp's auto-scaling custom elements
 
@@ -185,6 +186,7 @@ function applySettings() {
   $('notes-bar').hidden = !settings.showNotes
   $('code').style.setProperty('--code-size', `${settings.codeSize}px`)
 }
+settingsHooks.failed = (e) => toast(`設定を保存できませんでした: ${e}`, true)
 applySettings()
 onSettings(() => {
   applySettings()

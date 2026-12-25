@@ -56,7 +56,7 @@ pub fn stamp_of(path: &Path) -> io::Result<String> {
 }
 
 /// Write through a sibling temp file so a crash never leaves a half-written deck.
-fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut tmp_name = target.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".{}.tmp", std::process::id()));

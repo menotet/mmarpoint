@@ -1,4 +1,6 @@
-// Preferences of this computer. They never change the deck being edited.
+// Preferences of this computer, or of a portable folder. They never change the deck being edited.
+import { invoke } from '@tauri-apps/api/core'
+
 export interface Settings {
   showCode: boolean
   showNotes: boolean
@@ -40,14 +42,26 @@ export function parseSettings(json: string | null): Settings {
   return result as unknown as Settings
 }
 
-export const settings: Settings = parseSettings(typeof localStorage === 'undefined' ? null : localStorage.getItem(KEY))
+/** Content of config/settings.json, given by the program when used as a portable folder. */
+const portable = (globalThis as { __MMARPOINT_SETTINGS__?: string }).__MMARPOINT_SETTINGS__
+
+export const settings: Settings = parseSettings(portable ?? (typeof localStorage === 'undefined' ? null : localStorage.getItem(KEY)))
+
+/** Set by the main module. */
+export const hooks = { failed: (_error: unknown) => {} }
+let writing: Promise<unknown> = Promise.resolve()
 
 const listeners: (() => void)[] = []
 export const onSettings = (fn: () => void) => void listeners.push(fn)
 
 export function setSettings(patch: Partial<Settings>) {
   Object.assign(settings, patch)
-  localStorage.setItem(KEY, JSON.stringify(settings))
+  if (portable === undefined) localStorage.setItem(KEY, JSON.stringify(settings))
+  else {
+    // One after another, so the newest wins.
+    const text = `${JSON.stringify(settings, null, 2)}\n`
+    writing = writing.then(() => invoke('write_settings', { text })).catch((e) => hooks.failed(e))
+  }
   listeners.forEach((fn) => fn())
 }
 

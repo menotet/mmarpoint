@@ -2,6 +2,7 @@
 
 mod files;
 mod pdf;
+mod portable;
 mod present;
 mod sync;
 
@@ -11,12 +12,13 @@ fn main() {
         .register_uri_scheme_protocol("docimg", |_ctx, request| files::serve_image(&request))
         .manage(sync::Watched::default())
         .on_window_event(present::on_window_event)
-        .setup(|_app| {
+        .setup(|app| {
+            portable::open_main(app)?;
             // End-to-end tests send their own input; keep the real mouse out of it.
             #[cfg(debug_assertions)]
             if std::env::var_os("MMARPOINT_TEST_PICK").is_some() {
                 use tauri::Manager;
-                if let Some(window) = _app.get_webview_window("main") {
+                if let Some(window) = app.get_webview_window("main") {
                     window.set_ignore_cursor_events(true)?;
                 }
             }
@@ -33,6 +35,7 @@ fn main() {
             files::image_data_url,
             files::read_theme,
             pdf::export_pdf,
+            portable::write_settings,
             present::open_audience,
             present::close_audience,
             sync::watch_document,

@@ -29,8 +29,11 @@ PowerPoint のように操作できる [Marp](https://marp.app/) エディター
 ```
 npm install
 npm run app         # 開発モードで起動
-npm run app:build   # 配布用ビルド(src-tauri/target/release/)
+npm run app:build     # インストーラーを作る(src-tauri/target/release/)
+npm run app:portable  # インストール不要のフォルダーと zip を作る(src-tauri/target/portable/)
 ```
+
+ポータブル版は、exe の隣の `config/` に設定(`settings.json`)と内部データを保存します。`config/` がなければ `%LOCALAPPDATA%\app.mmarpoint.editor` を使います。
 
 ## テスト
 
@@ -38,6 +41,7 @@ npm run app:build   # 配布用ビルド(src-tauri/target/release/)
 npm test                              # スライド解析・書き換えの単体テスト
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run app:debug && npm run e2e:all  # 実アプリをマウスとキーで操作する(3 組を並列に実行)
+node tests/portable.mjs src-tauri/target/portable/mmarpoint --audience  # ポータブル版の設定の保存
 ```
 
 ## 構成
